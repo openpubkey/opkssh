@@ -211,6 +211,14 @@ func TestLoginCmd(t *testing.T) {
 			wantError: false,
 		},
 		{
+			name: "Good path InspectCert with compressed PK token",
+			loginCmd: LoginCmd{
+				InspectCertArg:  true,
+				CompressPKToken: true,
+				LogDirArg:       logDir,
+			},
+		},
+		{
 			name:    "Good path with SendAccessToken set in arg and config",
 			envVars: map[string]string{},
 			loginCmd: LoginCmd{
@@ -320,6 +328,7 @@ func TestLoginCmd(t *testing.T) {
 					}
 					certSmug, err := sshcert.NewFromAuthorizedKey("fake-cert-type", string(pubKeyBytes))
 					require.NoError(t, err)
+					require.Equal(t, tt.loginCmd.CompressPKToken, strings.HasPrefix(certSmug.SshCert.Extensions["openpubkey-pkt"], "\x00"))
 
 					if tt.loginCmd.PrincipalsArg == nil {
 						// We use the wildcard principal when PrincipalsArg is nil

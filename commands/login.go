@@ -92,6 +92,7 @@ type LoginCmd struct {
 	ConfigureArg          bool   // Apply changes to ssh config and create ~/.ssh/opkssh directory
 	LogDirArg             string // Directory to write output logs
 	SendAccessTokenArg    bool   // Send the Access Token as well as the PK Token in the SSH cert. The Access Token is used to call the userinfo endpoint to get claims not included in the ID Token
+	CompressPKToken       bool   // Compress the PK token for use with a compatible verifier.
 	DisableBrowserOpenArg bool   // Disable opening the browser. Useful for choosing the browser you want to use
 	PrintIdTokenArg       bool   // Print out the contents of the id_token. Useful for inspecting claims and troubleshooting
 	KeyPathArg            string // Path where SSH private key is written
@@ -590,7 +591,7 @@ func (l *LoginCmd) login(ctx context.Context, provider providers.OpenIdProvider,
 		l.PrincipalsArg = []string{"opkssh-wildcard"}
 	}
 
-	certBytes, seckeySshPem, err := createSSHCertWithAccessToken(pkt, accessToken, signer, l.PrincipalsArg)
+	certBytes, seckeySshPem, err := createSSHCertWithAccessToken(pkt, accessToken, signer, l.PrincipalsArg, l.CompressPKToken)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate SSH cert: %w", err)
 	}
@@ -691,7 +692,7 @@ func (l *LoginCmd) LoginWithRefresh(ctx context.Context, provider providers.Refr
 				}
 			}
 
-			certBytes, seckeySshPem, err := createSSHCertWithAccessToken(loginResult.pkt, accessToken, loginResult.signer, loginResult.PrincipalsArg)
+			certBytes, seckeySshPem, err := createSSHCertWithAccessToken(loginResult.pkt, accessToken, loginResult.signer, loginResult.PrincipalsArg, l.CompressPKToken)
 			if err != nil {
 				return fmt.Errorf("failed to generate SSH cert: %w", err)
 			}
@@ -916,11 +917,15 @@ func parseDurationOrSeconds(s string) (time.Duration, error) {
 }
 
 func createSSHCert(pkt *pktoken.PKToken, signer crypto.Signer, principals []string) ([]byte, []byte, error) {
-	return createSSHCertWithAccessToken(pkt, nil, signer, principals)
+	return createSSHCertWithAccessToken(pkt, nil, signer, principals, false)
 }
 
-func createSSHCertWithAccessToken(pkt *pktoken.PKToken, accessToken []byte, signer crypto.Signer, principals []string) ([]byte, []byte, error) {
-	cert, err := sshcert.New(pkt, accessToken, principals)
+func createSSHCertWithAccessToken(pkt *pktoken.PKToken, accessToken []byte, signer crypto.Signer, principals []string, compressPKToken bool) ([]byte, []byte, error) {
+	makeCertificate := sshcert.New
+	if compressPKToken {
+		makeCertificate = sshcert.NewCompressed
+	}
+	cert, err := makeCertificate(pkt, accessToken, principals)
 	if err != nil {
 		return nil, nil, err
 	}

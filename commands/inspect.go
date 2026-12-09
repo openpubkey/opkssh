@@ -34,6 +34,7 @@ import (
 	"github.com/openpubkey/openpubkey/oidc"
 	"github.com/openpubkey/openpubkey/pktoken"
 	"github.com/openpubkey/opkssh/policy"
+	"github.com/openpubkey/opkssh/sshcert"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -125,13 +126,19 @@ func (i *InspectCmd) inspectCertificate(cert *ssh.Certificate) {
 	}
 
 	// Extract openpubkey-pkt extension if it exists
-	pktStr, ok := cert.Extensions["openpubkey-pkt"]
+	_, ok := cert.Extensions["openpubkey-pkt"]
 	if !ok {
 		i.printf("\nNo openpubkey-pkt extension found\n")
 		return
 	}
 
-	i.inspectPKToken(pktStr)
+	certificate := sshcert.SshCertSmuggler{SshCert: cert}
+	pkt, err := certificate.GetPKToken()
+	if err != nil {
+		i.printf("Error parsing PKToken: %v\n", err)
+		return
+	}
+	i.inspectPKToken(pkt)
 }
 
 // formatTime converts a Unix timestamp to a readable date string
@@ -169,14 +176,7 @@ func certificateType(certType uint32) string {
 	return fmt.Sprintf("Unknown (%d)", certType)
 }
 
-func (i *InspectCmd) inspectPKToken(pktStr string) {
-	// Parse the PKToken
-	pkt, err := pktoken.NewFromCompact([]byte(pktStr))
-	if err != nil {
-		i.printf("Error parsing PKToken: %v\n", err)
-		return
-	}
-
+func (i *InspectCmd) inspectPKToken(pkt *pktoken.PKToken) {
 	// Print token structure and metadata
 	i.printf("\n--- PKToken Structure ---\n")
 	i.printf("Payload:\n")

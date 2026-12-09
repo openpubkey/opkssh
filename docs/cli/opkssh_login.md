@@ -10,6 +10,8 @@ Login generates a key pair, then opens a browser to authenticate the user with t
 
 Users can then SSH into servers configured to use opkssh as the AuthorizedKeysCommand. The server verifies the PK token and grants access if the token is valid and the user is authorized per the auth_id policy.
 
+For large PK tokens, opt in with --compress-pk-token after upgrading the server verifier to a version that supports compression. For hosts with older verifiers, use the default certificate format.
+
 Device flow:
   For machines without a browser. To turn on device flow, set "device_flow: true" on a provider in the client config (~/.opk/config.yml). If multiple providers, select one with "opkssh login <alias>".
   The OpenID Provider must allow the device grant for the client ID and return a nonce in the ID token. If it does not, login fails with "missing commitment claim nonce".
@@ -34,6 +36,7 @@ opkssh login [alias] [flags]
 
 ```
       --auto-refresh                 Automatically refresh PK token after login
+      --compress-pk-token            Compress the PK token in the SSH certificate. Requires a verifier that supports compression
       --config-path string           Path to the client config file. Default: ~/.opk/config.yml on linux and %APPDATA%\.opk\config.yml on windows
       --configure                    Apply changes to ssh config and create ~/.ssh/opkssh directory
       --create-config                Creates a client config file if it does not exist

@@ -17,6 +17,7 @@
 package sshcert
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -218,4 +219,82 @@ func TestSshCertCreation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompressedCertificateWithLargePKToken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	roles := make([]string, 2400)
+	for i := range roles {
+		roles[i] = fmt.Sprintf("project-%05d-development-environment-deployer", i)
+	}
+	op, _, template, err := providers.NewMockProvider(providers.DefaultMockProviderOpts())
+	require.NoError(t, err)
+	template.ExtraClaims = map[string]any{"roles": roles}
+	opkClient, err := client.New(op)
+	require.NoError(t, err)
+	pkt, err := opkClient.Auth(ctx)
+	require.NoError(t, err)
+	compact, err := pkt.Compact()
+	require.NoError(t, err)
+	caSigner, err := newSshSignerFromPem(caSecretKey)
+	require.NoError(t, err)
+
+	legacy, err := New(pkt, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, string(compact), legacy.SshCert.Extensions["openpubkey-pkt"])
+	legacyCert, err := legacy.SignCert(caSigner)
+	require.NoError(t, err)
+	legacyFields := strings.Fields(string(ssh.MarshalAuthorizedKey(legacyCert)))
+
+	compressed, err := NewCompressed(pkt, nil, nil)
+	require.NoError(t, err)
+	compressedCert, err := compressed.SignCert(caSigner)
+	require.NoError(t, err)
+	compressedFields := strings.Fields(string(ssh.MarshalAuthorizedKey(compressedCert)))
+
+	// Linux allows at most 32 pages for each argument, including its NUL.
+	const linuxArgLimit = 32 * 4096
+	require.GreaterOrEqual(t, len(legacyFields[1]), linuxArgLimit)
+	require.Less(t, len(compressedFields[1]), linuxArgLimit)
+	t.Logf("base64 certificate sizes: legacy=%d compressed=%d", len(legacyFields[1]), len(compressedFields[1]))
+
+	parsed, err := NewFromAuthorizedKey(compressedFields[0], compressedFields[1])
+	require.NoError(t, err)
+	require.NoError(t, parsed.VerifyCaSig(caPubkey))
+	pktVerifier, err := verifier.New(op)
+	require.NoError(t, err)
+	verified, err := parsed.VerifySshPktCert(ctx, *pktVerifier)
+	require.NoError(t, err)
+	verifiedCompact, err := verified.Compact()
+	require.NoError(t, err)
+	require.Equal(t, compact, verifiedCompact)
+}
+
+func TestCompressedPKTokenLimits(t *testing.T) {
+	t.Parallel()
+
+	maximum := strings.Repeat("a", maxCompressedPKTokenOutput)
+	encoded, err := compressPKToken([]byte(maximum))
+	require.NoError(t, err)
+	member := strings.TrimPrefix(encoded, pkTokenGzipPrefix)
+	decoded, err := decompressPKToken(member)
+	require.NoError(t, err)
+	require.Equal(t, maximum, string(decoded))
+
+	oversized := maximum + "a"
+	_, err = compressPKToken([]byte(oversized))
+	require.ErrorContains(t, err, "compression limit")
+	var buffer strings.Builder
+	writer := gzip.NewWriter(&buffer)
+	_, err = writer.Write([]byte(oversized))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	_, err = decompressPKToken(buffer.String())
+	require.ErrorContains(t, err, "decompressed PK token exceeds")
+	_, err = decompressPKToken(member[:len(member)-1])
+	require.Error(t, err)
+	_, err = decompressPKToken(member + member)
+	require.ErrorContains(t, err, "trailing data")
 }
