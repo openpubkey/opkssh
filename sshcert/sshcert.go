@@ -17,10 +17,13 @@
 package sshcert
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
@@ -29,11 +32,29 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+const (
+	// Compact PK tokens contain base64url fields separated by colons. A NUL
+	// prefix distinguishes the versioned gzip representation from that format.
+	pkTokenGzipPrefix = "\x00gzip-v1\x00"
+	// Bound the amount of data an unauthenticated certificate can inflate.
+	maxCompressedPKTokenOutput = 256 * 1024
+)
+
 type SshCertSmuggler struct {
 	SshCert *ssh.Certificate
 }
 
 func New(pkt *pktoken.PKToken, accessToken []byte, principals []string) (*SshCertSmuggler, error) {
+	return newCert(pkt, accessToken, principals, false)
+}
+
+// NewCompressed creates a certificate with a gzip-compressed PK token.
+// The verifier must support the compressed representation.
+func NewCompressed(pkt *pktoken.PKToken, accessToken []byte, principals []string) (*SshCertSmuggler, error) {
+	return newCert(pkt, accessToken, principals, true)
+}
+
+func newCert(pkt *pktoken.PKToken, accessToken []byte, principals []string, compress bool) (*SshCertSmuggler, error) {
 
 	// TODO: assumes email exists in ID Token,
 	// this will break for OPs like Azure that do not have email as a claim
@@ -52,6 +73,13 @@ func New(pkt *pktoken.PKToken, accessToken []byte, principals []string) (*SshCer
 	if err != nil {
 		return nil, err
 	}
+	pkTokenExtension := string(pktCom)
+	if compress {
+		pkTokenExtension, err = compressPKToken(pktCom)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	extensions := map[string]string{
 		"permit-X11-forwarding":   "",
@@ -59,7 +87,7 @@ func New(pkt *pktoken.PKToken, accessToken []byte, principals []string) (*SshCer
 		"permit-port-forwarding":  "",
 		"permit-pty":              "",
 		"permit-user-rc":          "",
-		"openpubkey-pkt":          string(pktCom),
+		"openpubkey-pkt":          pkTokenExtension,
 	}
 
 	if accessToken != nil {
@@ -79,6 +107,43 @@ func New(pkt *pktoken.PKToken, accessToken []byte, principals []string) (*SshCer
 		},
 	}
 	return &sshSmuggler, nil
+}
+
+func compressPKToken(compact []byte) (string, error) {
+	if len(compact) > maxCompressedPKTokenOutput {
+		return "", fmt.Errorf("PK token exceeds the %d-byte compression limit", maxCompressedPKTokenOutput)
+	}
+	var encoded strings.Builder
+	encoded.WriteString(pkTokenGzipPrefix)
+	writer := gzip.NewWriter(&encoded)
+	if _, err := writer.Write(compact); err != nil {
+		return "", fmt.Errorf("compress PK token: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return "", fmt.Errorf("finish compressing PK token: %w", err)
+	}
+	return encoded.String(), nil
+}
+
+func decompressPKToken(compressed string) ([]byte, error) {
+	source := strings.NewReader(compressed)
+	reader, err := gzip.NewReader(source)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	reader.Multistream(false)
+	data, err := io.ReadAll(io.LimitReader(reader, maxCompressedPKTokenOutput+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxCompressedPKTokenOutput {
+		return nil, fmt.Errorf("decompressed PK token exceeds %d bytes", maxCompressedPKTokenOutput)
+	}
+	if source.Len() != 0 {
+		return nil, fmt.Errorf("compressed PK token contains trailing data")
+	}
+	return data, nil
 }
 
 func NewFromAuthorizedKey(certType string, certB64 string) (*SshCertSmuggler, error) {
@@ -116,7 +181,17 @@ func (s *SshCertSmuggler) GetPKToken() (*pktoken.PKToken, error) {
 	if !ok {
 		return nil, fmt.Errorf("cert is missing required openpubkey-pkt extension")
 	}
-	pkt, err := pktoken.NewFromCompact([]byte(pktCom))
+	var compact []byte
+	if compressed, ok := strings.CutPrefix(pktCom, pkTokenGzipPrefix); ok {
+		var err error
+		compact, err = decompressPKToken(compressed)
+		if err != nil {
+			return nil, fmt.Errorf("decompress openpubkey-pkt extension: %w", err)
+		}
+	} else {
+		compact = []byte(pktCom)
+	}
+	pkt, err := pktoken.NewFromCompact(compact)
 	if err != nil {
 		return nil, fmt.Errorf("openpubkey-pkt extension in cert failed deserialization: %w", err)
 	}
@@ -134,7 +209,7 @@ func (s *SshCertSmuggler) GetAccessToken() string {
 func (s *SshCertSmuggler) VerifySshPktCert(ctx context.Context, pktVerifier verifier.Verifier) (*pktoken.PKToken, error) {
 	pkt, err := s.GetPKToken()
 	if err != nil {
-		return nil, fmt.Errorf("openpubkey-pkt extension in cert failed deserialization: %w", err)
+		return nil, err
 	}
 
 	ctxWithTimeout, cancel := context.WithTimeout(ctx, 30*time.Second)
