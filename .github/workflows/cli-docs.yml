@@ -32,7 +32,7 @@ jobs:
           echo "changedfiles=$changedfiles" >> $GITHUB_OUTPUT
       - name: Open pull request for changes
         if: steps.changed-files.outputs.changedfiles == '1'
-        uses: peter-evans/create-pull-request@15733dbdfeedb4f7fdb73d13c6f5ac83b710fab8 # v8.1.2
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           branch: cli-docs
