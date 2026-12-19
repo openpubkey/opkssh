@@ -1,4 +1,4 @@
-FROM golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf
+FROM golang:1.27.5@sha256:4e7a11d248b16260caa034237b6215aeafa85cb8014fd8617b09f3456fd332ad
 
 # Update/Upgrade
 RUN apt-get update -y && apt-get upgrade -y
