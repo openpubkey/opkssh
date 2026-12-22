@@ -180,6 +180,19 @@ Describe "New-OpksshConfiguration with a junction" {
 
         Get-ChildItem -LiteralPath $target -Force | Should -BeNullOrEmpty
     }
+
+    It "refuses a config directory that is a junction to a missing directory" {
+        $target = Join-Path $TestDrive ([Guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $target | Out-Null
+        $config = "$target-link"
+        New-Item -ItemType Junction -Path $config -Target $target | Out-Null
+        Remove-Item -LiteralPath $target
+
+        { New-OpksshConfiguration -ConfigPath $config -AuthCmdUser "opksshuser" } |
+            Should -Throw -ExpectedMessage "*is a link to another directory*"
+
+        Test-Path -LiteralPath $target | Should -BeFalse
+    }
 }
 
 Describe "Get-OpksshVerifyRejection" {

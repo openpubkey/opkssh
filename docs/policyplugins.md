@@ -74,7 +74,15 @@ These rules are required so that these policy files are only write by root.
 `opkssh permissions check` reports if a policy plugin config, or the command that the plugin config calls, has insecure permissions.
 
 On Windows the `policy.d` directory, the policy plugin config file and the policy plugin command file must each be owned by Administrators, SYSTEM or TrustedInstaller, and no other account may have write access to them. opkssh does not run a plugin that fails this check and logs the reason.
-The installer sets correct permissions for `%ProgramData%\opk`. A plugin config or command file that fails this check can be fixed with:
+The installer sets correct permissions for `%ProgramData%\opk`, and files in it inherit them. To fix a plugin config in `policy.d` that fails this check, make Administrators the owner and restore the inherited permissions:
+
+```powershell
+icacls C:\ProgramData\opk\policy.d\plugin.yml /setowner "*S-1-5-32-544"
+icacls C:\ProgramData\opk\policy.d\plugin.yml /reset
+```
+
+A plugin command outside `%ProgramData%\opk` does not inherit these permissions, so set them on the file.
+Put the command in a directory that only administrators can write to, because opkssh checks the file but not its directory, and Windows programs can load DLLs from the directory they are in.
 
 ```powershell
 icacls C:\path\to\plugin-cmd.exe /setowner "*S-1-5-32-544"

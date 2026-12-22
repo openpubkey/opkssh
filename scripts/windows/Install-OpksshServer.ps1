@@ -521,11 +521,13 @@ function Assert-OpksshDirectoryTrusted {
         [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     )
     foreach ($dir in $Path) {
-        if (-not (Test-Path -LiteralPath $dir)) {
+        # Get-Item also finds a link whose target does not exist.
+        $item = Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+        if (-not $item) {
             continue
         }
         # First, because the owner of a link is read from the directory it points to.
-        if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "$dir is a link to another directory, which the installer does not follow. Remove the link and run the installer again."
         }
         $owner = (Get-Acl -LiteralPath $dir).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
