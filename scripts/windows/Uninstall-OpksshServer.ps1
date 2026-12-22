@@ -221,10 +221,20 @@ function Remove-OpksshConfiguration {
         try {
             $timestamp = Get-Date -Format "yyyyMMddHHmmss"
             $backupPath = "C:\ProgramData\opk-backup-$timestamp"
-            Copy-Item $configPath $backupPath -Recurse -Force
+            # The backup holds the policy and config files, so restrict it to
+            # Administrators and SYSTEM before anything is copied into it.
+            # A new directory under C:\ProgramData is otherwise readable, and
+            # writable for new files, by every local user.
+            New-Item -ItemType Directory -Path $backupPath -ErrorAction Stop | Out-Null
+            & icacls.exe $backupPath '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '/Q' | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "could not restrict the ACL of $backupPath (icacls exit code $LASTEXITCODE)"
+            }
+            Copy-Item (Join-Path $configPath '*') $backupPath -Recurse -Force -ErrorAction Stop
             Write-UninstallLog "  Created backup at $backupPath" -Level Info
         } catch {
-            Write-UninstallLog "Failed to create backup: $($_.Exception.Message)" -Level Warning
+            Write-UninstallLog "Failed to create backup, so $configPath was not removed: $($_.Exception.Message)" -Level Error
+            return $false
         }
     }
     

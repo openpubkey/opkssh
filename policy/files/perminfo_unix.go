@@ -82,3 +82,8 @@ var RequiredPerms = struct {
 		MustExist: false,
 	},
 }
+
+// SystemFileOwner is the owner opkssh verify requires of the system policy
+// and providers files. It is empty, meaning any owner, because /etc/opk can
+// only be written by root.
+const SystemFileOwner = ""

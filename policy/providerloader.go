@@ -300,6 +300,9 @@ func NewProviderFileLoader() *ProvidersFileLoader {
 		FileLoader: files.FileLoader{
 			Fs:           afero.NewOsFs(),
 			RequiredPerm: files.ModeSystemPerms,
+			// Only enforced on Windows, where the owner must be Administrators, SYSTEM
+			// or TrustedInstaller. SystemFileOwner is empty on other systems.
+			RequiredOwner: files.SystemFileOwner,
 		},
 	}
 }

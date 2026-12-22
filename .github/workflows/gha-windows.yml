@@ -177,6 +177,61 @@ jobs:
     - name: Test SSH connection with opkssh (should pass)
       run: |
         ssh -o StrictHostKeyChecking=no -o PasswordAuthentication=no runneradmin@localhost dir
+
+    - name: Build a second opkssh binary to reinstall with
+      run: |
+        # Different flags, so that its hash shows which binary is installed.
+        go build -ldflags "-s -w" -o opkssh-reinstall.exe
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ((Get-FileHash opkssh-reinstall.exe).Hash -eq (Get-FileHash opkssh.exe).Hash) {
+          throw "FAIL: the two binaries are identical, so the reinstall tests would prove nothing"
+        }
+
+    - name: Reinstall is refused while auth_id is writable by Users
+      run: |
+        $installed = 'C:\Program Files\opkssh\opkssh.exe'
+        $before = (Get-FileHash $installed).Hash
+        icacls 'C:\ProgramData\opk\auth_id' /grant '*S-1-5-32-545:(W)'
+
+        $output = powershell -ExecutionPolicy Bypass -File "scripts/windows/Install-OpksshServer.ps1" `
+          -InstallFrom "$PWD\opkssh-reinstall.exe" `
+          -NoSshdRestart 2>&1 | Out-String
+        $exitCode = $LASTEXITCODE
+        Write-Host $output
+
+        if ($exitCode -eq 0) {
+          throw "FAIL: the installer succeeded although auth_id is writable by Users"
+        }
+        if ($output -notmatch 'opkssh was not installed' -or $output -notmatch 'auth_id: write access') {
+          throw "FAIL: the installer did not say that auth_id is the reason"
+        }
+        if ((Get-FileHash $installed).Hash -ne $before) {
+          throw "FAIL: the installed binary was replaced"
+        }
+        Write-Host "PASS: the reinstall was refused and the installed binary was left in place"
+        exit 0
+
+    - name: Reinstall succeeds once auth_id is fixed
+      run: |
+        # The commands the installer told the admin to run.
+        icacls 'C:\ProgramData\opk\auth_id' /setowner '*S-1-5-32-544'
+        icacls 'C:\ProgramData\opk\auth_id' /reset
+
+        powershell -ExecutionPolicy Bypass -File "scripts/windows/Install-OpksshServer.ps1" `
+          -InstallFrom "$PWD\opkssh-reinstall.exe" `
+          -NoSshdRestart
+        if ($LASTEXITCODE -ne 0) {
+          throw "FAIL: the installer failed after auth_id was fixed"
+        }
+        $installedHash = (Get-FileHash 'C:\Program Files\opkssh\opkssh.exe').Hash
+        if ($installedHash -ne (Get-FileHash "$PWD\opkssh-reinstall.exe").Hash) {
+          throw "FAIL: the new binary was not installed"
+        }
+        Write-Host "PASS: the reinstall replaced the binary"
+
+    - name: Test SSH connection after reinstall (should pass)
+      run: |
+        ssh -o StrictHostKeyChecking=no -o PasswordAuthentication=no runneradmin@localhost dir
     
     - name: Debug - Dump opkssh config
       run: |

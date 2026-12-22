@@ -78,3 +78,11 @@ func (u *PermsChecker) CheckPerm(path string, requirePerm []fs.FileMode, require
 
 	return nil
 }
+
+// checkTrustedOwner implements FileSystem.CheckTrustedOwner.
+// We always returns nil on non-windows systems because only
+// Windows needs this check. Ownership is enforced on Unix
+// by the fact that only root can create files in /etc/opk.
+func checkTrustedOwner(string) error {
+	return nil
+}

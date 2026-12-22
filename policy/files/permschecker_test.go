@@ -22,6 +22,9 @@ package files
 import (
 	"fmt"
 	"io/fs"
+	"os"
+	"os/user"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -171,6 +174,35 @@ func TestPermissionsChecker(t *testing.T) {
 				require.ErrorContains(t, err, tt.errorExpected)
 			} else {
 				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestFileLoaderRequiredOwner(t *testing.T) {
+	current, err := user.Current()
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "auth_id")
+	require.NoError(t, os.WriteFile(path, []byte("content"), ModeSystemPerms))
+
+	tests := []struct {
+		name          string
+		requiredOwner string
+		errContains   string
+	}{
+		{name: "any owner when none is required"},
+		{name: "owned by the required owner", requiredOwner: current.Username},
+		{name: "owned by someone else", requiredOwner: "nosuchowner", errContains: "expected owner (nosuchowner), got (" + current.Username + ")"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			loader := FileLoader{Fs: afero.NewOsFs(), RequiredPerm: ModeSystemPerms, RequiredOwner: tt.requiredOwner}
+			content, err := loader.LoadFileAtPath(path)
+			if tt.errContains == "" {
+				require.NoError(t, err)
+				require.Equal(t, "content", string(content))
+			} else {
+				require.ErrorContains(t, err, tt.errContains)
 			}
 		})
 	}

@@ -47,6 +47,10 @@ type FileSystem interface {
 	Chmod(path string, perm fs.FileMode) error
 	// Chown sets the owner and group on a path.
 	Chown(path string, owner string, group string) error
+	// CheckTrustedOwner returns an error if the file at path could have been
+	// created by a standard user. Call it before Chown: giving such a file to
+	// administrators would make opkssh verify trust it.
+	CheckTrustedOwner(path string) error
 	// ApplyACE applies a single access control entry to a path.
 	ApplyACE(path string, ace ACE) error
 
@@ -128,6 +132,10 @@ func (d *defaultFileSystem) Chmod(path string, perm fs.FileMode) error {
 
 func (d *defaultFileSystem) Chown(path string, owner string, group string) error {
 	return d.ops.Chown(path, owner, group)
+}
+
+func (d *defaultFileSystem) CheckTrustedOwner(path string) error {
+	return checkTrustedOwner(path)
 }
 
 func (d *defaultFileSystem) ApplyACE(path string, ace ACE) error {
