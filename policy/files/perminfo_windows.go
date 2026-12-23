@@ -78,3 +78,9 @@ var RequiredPerms = struct {
 		MustExist: false,
 	},
 }
+
+// SystemFileOwner is the owner opkssh verify requires of the system policy
+// and providers files. %ProgramData% lets any user create a config directory
+// before opkssh is installed, so a file there is only trusted if
+// Administrators, SYSTEM or TrustedInstaller owns it.
+const SystemFileOwner = "Administrators"

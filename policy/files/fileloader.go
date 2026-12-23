@@ -30,6 +30,9 @@ import (
 type FileLoader struct {
 	Fs           afero.Fs
 	RequiredPerm fs.FileMode
+	// RequiredOwner is the account that must own a loaded file. Empty means
+	// any owner.
+	RequiredOwner string
 }
 
 // CreateIfDoesNotExist creates a file at the given path if it does not exist.
@@ -66,7 +69,7 @@ func (l *FileLoader) LoadFileAtPath(path string) ([]byte, error) {
 	}
 
 	// Validate that file has correct permission bits set
-	if err := NewPermsChecker(l.Fs).CheckPerm(path, []fs.FileMode{l.RequiredPerm}, "", ""); err != nil {
+	if err := NewPermsChecker(l.Fs).CheckPerm(path, []fs.FileMode{l.RequiredPerm}, l.RequiredOwner, ""); err != nil {
 		return nil, fmt.Errorf("policy file has insecure permissions: %w", err)
 	}
 
