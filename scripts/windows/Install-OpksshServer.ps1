@@ -22,7 +22,7 @@
     Path to a local opkssh.exe file to install instead of downloading from GitHub.
 
 .PARAMETER InstallVersion
-    Specific version to install from GitHub (e.g., "v0.10.0").
+    Specific version to install from GitHub (e.g., "v0.20.0"). v0.19.0 or later.
     Default is "latest".
 
 .PARAMETER InstallDir
@@ -48,7 +48,7 @@
     Install from a local file instead of downloading.
 
 .EXAMPLE
-    .\Install-OpksshServer.ps1 -InstallVersion "v0.10.0" -Verbose
+    .\Install-OpksshServer.ps1 -InstallVersion "v0.20.0" -Verbose
     
     Install a specific version with verbose output.
 
@@ -77,7 +77,7 @@ param(
     })]
     [string]$InstallFrom = "",
 
-    [Parameter(HelpMessage="Version to install (e.g., 'v0.10.0' or 'latest')")]
+    [Parameter(HelpMessage="Version to install (e.g., 'v0.20.0' or 'latest')")]
     [string]$InstallVersion = "latest",
 
     [Parameter(HelpMessage="Installation directory for opkssh.exe")]
@@ -229,13 +229,13 @@ function Test-OpksshVersion {
     }
     
     # Minimum supported version
-    $minVersionString = "0.10.0"
+    $minVersionString = "0.19.0"
     $minVersion = [version]$minVersionString
     
     # Parse requested version (allow optional prerelease/build suffixes)
     $versionMatch = [regex]::Match($Version, '^v?(?<core>\d+\.\d+\.\d+)(?<suffix>[-+].+)?$')
     if (-not $versionMatch.Success) {
-        throw "Invalid version format: $Version. Use format 'v0.10.0' or '0.10.0' (optionally with -suffix)"
+        throw "Invalid version format: $Version. Use format 'v0.20.0' or '0.20.0' (optionally with -suffix)"
     }
     
     $versionString = $versionMatch.Groups['core'].Value
@@ -243,7 +243,7 @@ function Test-OpksshVersion {
     try {
         $requestedVersion = [version]$versionString
     } catch {
-        throw "Invalid version format: $Version. Use format 'v0.10.0' or '0.10.0' (optionally with -suffix)"
+        throw "Invalid version format: $Version. Use format 'v0.20.0' or '0.20.0' (optionally with -suffix)"
     }
     
     if ($requestedVersion -lt $minVersion) {
@@ -522,8 +522,9 @@ function Assert-OpksshDirectoryTrusted {
     )
     foreach ($dir in $Path) {
         # Get-Item also finds a link whose target does not exist.
-        $item = Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
-        if (-not $item) {
+        try {
+            $item = Get-Item -LiteralPath $dir -Force -ErrorAction Stop
+        } catch [System.Management.Automation.ItemNotFoundException] {
             continue
         }
         # First, because the owner of a link is read from the directory it points to.
@@ -990,7 +991,7 @@ function Install-OpksshServer {
     # This matches the Go-side permissions model which hard-codes this user.
     $AuthCmdUser = "opksshuser"
     
-    $stagingDir = Join-Path $InstallDir "staging"
+    $stagingDir = Join-Path $InstallDir "staging-$([Guid]::NewGuid())"
     try {
         Write-Host ""
         Write-Host "========================================" -ForegroundColor Cyan
@@ -1068,18 +1069,8 @@ function Install-OpksshServer {
             $permArgs += "-v"
         }
         
-        try {
-            & $stagedBinary $permArgs
-            
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warning "Permission configuration returned non-zero exit code but continuing..."
-            } else {
-                Write-Host "  Permissions configured successfully" -ForegroundColor Green
-            }
-        } catch {
-            Write-Warning "Failed to configure permissions: $($_.Exception.Message)"
-            Write-Warning "You may need to run: & '$binaryPath' permissions fix"
-        }
+        & $stagedBinary $permArgs
+        $permissionsConfigured = $LASTEXITCODE -eq 0
 
         # opkssh verify refuses config files with the wrong owner or with write
         # access for other accounts. Installing a binary that refuses the
@@ -1094,6 +1085,10 @@ function Install-OpksshServer {
                    "`n  icacls <file> /reset" +
                    "`nfor each and run the installer again. For a plugin command see docs/policyplugins.md.")
         }
+        if (-not $permissionsConfigured) {
+            throw "opkssh was not installed, because it could not set the permissions of the config files. See the errors above."
+        }
+        Write-Host "  Permissions configured successfully" -ForegroundColor Green
         Copy-Item $stagedBinary $binaryPath -Force
         Write-Host "  Installed: $binaryPath" -ForegroundColor Green
         Write-Host ""
@@ -1227,5 +1222,6 @@ if ($MyInvocation.InvocationName -ne '.') {
     catch {
         # Final catch to improve error display.
         $_.Exception | Write-Host -ForegroundColor Red
+        exit 1
     }
 }

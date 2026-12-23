@@ -22,6 +22,7 @@ package files
 import (
 	"fmt"
 	"io/fs"
+	"runtime"
 	"strings"
 )
 
@@ -40,7 +41,11 @@ func (u *PermsChecker) CheckPerm(path string, requirePerm []fs.FileMode, require
 
 	// if the requiredOwner or requiredGroup are specified then run stat and check if they match
 	if requiredOwner != "" || requiredGroup != "" {
-		statOutput, err := u.CmdRunner("stat", "-c", "%U %G", path)
+		statCmd := []string{"stat", "-c", "%U %G"}
+		if runtime.GOOS == "darwin" {
+			statCmd = []string{"/usr/bin/stat", "-f", "%Su %Sg"}
+		}
+		statOutput, err := u.CmdRunner(statCmd[0], append(statCmd[1:], path)...)
 		if err != nil {
 			return fmt.Errorf("failed to run stat: %w", err)
 		}

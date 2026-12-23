@@ -179,6 +179,8 @@ Invoke-WebRequest -Uri "https://github.com/openpubkey/opkssh/releases/latest/dow
 
 This downloads the opkssh binary, configures `sshd_config` for `AuthorizedKeysCommand`, sets up the correct NTFS ACLs on all configuration files, and restarts sshd.
 
+To upgrade, download and run the new installer. Do not replace only `opkssh.exe`: `opkssh verify` refuses files with insecure permissions, and the installer corrects the permissions that older versions left on `%ProgramData%\opk`.
+
 To uninstall:
 
 ```powershell

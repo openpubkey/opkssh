@@ -129,7 +129,18 @@ jobs:
     - name: Build opkssh
       run: go build -v -o opkssh.exe
     
+    # This runner keeps v0.20.0 until the reinstall steps below, which then test
+    # an upgrade. The other runners start with a fresh install.
+    - name: Install v0.20.0 to upgrade from
+      if: matrix.runner == 'windows-2022'
+      run: |
+        Invoke-WebRequest -Uri 'https://github.com/openpubkey/opkssh/releases/download/v0.20.0/Install-OpksshServer.ps1' -OutFile install-v0.20.0.ps1
+        powershell -ExecutionPolicy Bypass -File install-v0.20.0.ps1 -InstallVersion v0.20.0 -NoSshdRestart
+        & 'C:\Program Files\opkssh\opkssh.exe' --version
+        if ($LASTEXITCODE -ne 0) { throw "FAIL: v0.20.0 was not installed" }
+
     - name: Install opkssh with local binary
+      if: matrix.runner != 'windows-2022'
       run: |
         powershell -ExecutionPolicy Bypass -File "scripts/windows/Install-OpksshServer.ps1" `
           -InstallFrom "$PWD\opkssh.exe" `
@@ -183,7 +194,7 @@ jobs:
         # Different flags, so that its hash shows which binary is installed.
         go build -ldflags "-s -w" -o opkssh-reinstall.exe
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        if ((Get-FileHash opkssh-reinstall.exe).Hash -eq (Get-FileHash opkssh.exe).Hash) {
+        if ((Get-FileHash opkssh-reinstall.exe).Hash -eq (Get-FileHash 'C:\Program Files\opkssh\opkssh.exe').Hash) {
           throw "FAIL: the two binaries are identical, so the reinstall tests would prove nothing"
         }
 
@@ -210,6 +221,12 @@ jobs:
         }
         Write-Host "PASS: the reinstall was refused and the installed binary was left in place"
         exit 0
+
+    # v0.20.0 does not check the ACL that made the new version refuse auth_id.
+    - name: Users of v0.20.0 can still log in after the refused upgrade
+      if: matrix.runner == 'windows-2022'
+      run: |
+        ssh -o StrictHostKeyChecking=no -o PasswordAuthentication=no runneradmin@localhost dir
 
     - name: Reinstall succeeds once auth_id is fixed
       run: |

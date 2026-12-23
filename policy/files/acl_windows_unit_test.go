@@ -36,7 +36,7 @@ func TestResolveAndConvertAdministratorsSID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConvertSidToString failed: %v", err)
 	}
-	if len(s) < 2 || s[:2] != "S-" {
+	if s != sidAdministrators {
 		t.Fatalf("unexpected SID string: %q", s)
 	}
 }

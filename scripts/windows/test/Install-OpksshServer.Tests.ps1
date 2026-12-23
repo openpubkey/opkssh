@@ -11,7 +11,7 @@ BeforeAll {
     $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($scriptContent, [ref]$tokens, [ref]$errors)
 
-    $functionsToLoad = @('Set-SshdConfiguration', 'Write-Log', 'Get-OpksshVerifyRejection', 'Assert-OpksshDirectoryTrusted', 'New-OpksshConfiguration')
+    $functionsToLoad = @('Set-SshdConfiguration', 'Write-Log', 'Get-OpksshVerifyRejection', 'Assert-OpksshDirectoryTrusted', 'New-OpksshConfiguration', 'Test-OpksshVersion')
     foreach ($funcName in $functionsToLoad) {
         $funcAst = $ast.Find(
             {
@@ -163,6 +163,23 @@ Describe "New-OpksshConfiguration" -Skip:$notElevated {
 
         Get-OwnerSid $config | Should -Be $script:UsersSid
         Get-ChildItem -LiteralPath $config -Force | Should -BeNullOrEmpty
+    }
+}
+
+Describe "Assert-OpksshDirectoryTrusted" {
+    It "accepts a directory that does not exist" {
+        { Assert-OpksshDirectoryTrusted -Path (Join-Path $TestDrive "missing") } | Should -Not -Throw
+    }
+
+    It "fails when it cannot look a directory up" {
+        { Assert-OpksshDirectoryTrusted -Path "nosuchdrive:\opk" } | Should -Throw
+    }
+}
+
+Describe "Test-OpksshVersion" {
+    It "refuses versions without the permissions report that the installer needs" {
+        { Test-OpksshVersion -Version "v0.18.0" } | Should -Throw -ExpectedMessage "*v0.19.0*"
+        Test-OpksshVersion -Version "v0.19.0" | Should -BeTrue
     }
 }
 
