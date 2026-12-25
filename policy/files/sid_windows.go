@@ -21,6 +21,14 @@ func ResolveAccountToSID(name string) ([]byte, uint32, error) {
 	if name == "" {
 		return nil, 0, fmt.Errorf("empty name")
 	}
+	if name == "Administrators" {
+		// Windows translates the name of this group, but its SID is fixed.
+		sid, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+		if err != nil {
+			return nil, 0, err
+		}
+		return unsafe.Slice((*byte)(unsafe.Pointer(sid)), sid.Len()), windows.SidTypeAlias, nil
+	}
 	pName, _ := syscall.UTF16PtrFromString(name)
 	var sidSize uint32
 	var domSize uint32

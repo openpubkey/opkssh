@@ -24,8 +24,8 @@ func newTestPermissionsCmd(vfs afero.Fs, out io.Writer) *PermissionsCmd {
 }
 
 // ownerStubFileSystem fills in what an in-memory filesystem can't: owners
-// and ACLs. The real Chown and ApplyACE act on the host path, the real ACL
-// verifier can't read an owner from an in-memory file, and CheckPerm's mode
+// and ACLs. The real Chown, CheckTrustedOwner and ApplyACE act on the host
+// path, the real ACL verifier can't read an owner from an in-memory file, and CheckPerm's mode
 // check differs by platform (Windows doesn't check POSIX modes).
 type ownerStubFileSystem struct {
 	files.FileSystem
@@ -37,6 +37,10 @@ type ownerStubFileSystem struct {
 }
 
 func (o *ownerStubFileSystem) Chown(path string, owner string, group string) error {
+	return nil
+}
+
+func (o *ownerStubFileSystem) CheckTrustedOwner(path string) error {
 	return nil
 }
 
@@ -69,8 +73,12 @@ type mockFileSystem struct {
 	Created     bool
 	ChmodCalled bool
 	ChownCalled bool
-	Applied     []files.ACE
-	aclReport   files.ACLReport
+	// Chowned lists the paths passed to Chown, in call order.
+	Chowned   []string
+	Applied   []files.ACE
+	aclReport files.ACLReport
+	// untrustedOwners are the errors CheckTrustedOwner returns, by path.
+	untrustedOwners map[string]error
 }
 
 func (m *mockFileSystem) Stat(path string) (fs.FileInfo, error) {
@@ -109,7 +117,12 @@ func (m *mockFileSystem) Chmod(path string, perm fs.FileMode) error {
 
 func (m *mockFileSystem) Chown(path string, owner string, group string) error {
 	m.ChownCalled = true
+	m.Chowned = append(m.Chowned, path)
 	return nil
+}
+
+func (m *mockFileSystem) CheckTrustedOwner(path string) error {
+	return m.untrustedOwners[path]
 }
 
 func (m *mockFileSystem) ApplyACE(path string, ace files.ACE) error {

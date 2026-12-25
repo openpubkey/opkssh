@@ -26,7 +26,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/kballard/go-shellquote"
 	"github.com/openpubkey/openpubkey/pktoken"
 	"github.com/openpubkey/opkssh/policy/files"
 	"github.com/spf13/afero"
@@ -43,6 +42,12 @@ var requiredPolicyCmdPerms = []fs.FileMode{fs.FileMode(0555), fs.FileMode(0755)}
 // modes for the policy plugin directory. Exported for use by external code.
 func RequiredPolicyDirPerms() []fs.FileMode {
 	return requiredPolicyDirPerms
+}
+
+// RequiredPolicyCmdPerms returns the permission modes allowed for a policy
+// plugin command file.
+func RequiredPolicyCmdPerms() []fs.FileMode {
+	return requiredPolicyCmdPerms
 }
 
 type PluginResult struct {
@@ -238,7 +243,7 @@ func (p *PolicyPluginEnforcer) executePolicyCommand(config PluginConfig, inputEn
 		}
 	}
 
-	command, err := shellquote.Split(config.Command)
+	command, err := config.commandLine()
 	if err != nil {
 		return nil, nil, err
 	}

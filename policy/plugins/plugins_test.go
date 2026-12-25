@@ -476,3 +476,31 @@ command: /usr/bin/local/opk/policy-cmd arg1 arg2 arg3`), 0640)
 	require.Error(t, err)
 	require.Nil(t, res)
 }
+
+func TestCommandPath(t *testing.T) {
+	tests := []struct {
+		name        string
+		config      string
+		want        string
+		errContains string
+	}{
+		{name: "command without arguments", config: "name: x\ncommand: /etc/opk/plugin-cmd.sh\n", want: "/etc/opk/plugin-cmd.sh"},
+		{name: "arguments are dropped", config: "name: x\ncommand: /etc/opk/plugin-cmd.sh --group admins\n", want: "/etc/opk/plugin-cmd.sh"},
+		{name: "quoted path with a space", config: "name: x\ncommand: \"'/opt/my plugins/cmd' --flag\"\n", want: "/opt/my plugins/cmd"},
+		{name: "no command", config: "name: x\n", errContains: "has no command"},
+		{name: "only whitespace", config: "name: x\ncommand: '  '\n", errContains: "has no command"},
+		{name: "unterminated quote", config: "name: x\ncommand: \"'/opt/cmd\"\n", errContains: "Unterminated"},
+		{name: "not YAML", config: "name: [", errContains: "yaml"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := CommandPath([]byte(tt.config))
+			if tt.errContains == "" {
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got)
+			} else {
+				require.ErrorContains(t, err, tt.errContains)
+			}
+		})
+	}
+}

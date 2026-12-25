@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/openpubkey/opkssh/policy"
@@ -336,4 +337,14 @@ func TestDump_Success(t *testing.T) {
 	gotContents, err := afero.ReadFile(mockFs, policy.SystemDefaultPolicyPath)
 	require.NoError(t, err)
 	require.Equal(t, expectedContents, gotContents)
+}
+
+// On Windows the system files must be owned by an administrator
+// ("Administrators", "SYSTEM", "TrustedInstaller").
+func TestSystemLoadersRequireSystemFileOwner(t *testing.T) {
+	require.Equal(t, files.SystemFileOwner, policy.NewSystemPolicyLoader().FileLoader.RequiredOwner)
+	require.Equal(t, files.SystemFileOwner, policy.NewProviderFileLoader().RequiredOwner)
+	if runtime.GOOS == "windows" {
+		require.Equal(t, "Administrators", files.SystemFileOwner)
+	}
 }
