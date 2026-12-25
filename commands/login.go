@@ -162,10 +162,12 @@ func (l *LoginCmd) Run(ctx context.Context) error {
 		logFile, err := l.Fs.OpenFile(logFilePath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o660)
 		if err != nil {
 			log.Printf("Failed to open log for writing: %v \n", err)
+			log.SetOutput(os.Stdout)
+		} else {
+			defer logFile.Close()
+			multiWriter := io.MultiWriter(os.Stdout, logFile)
+			log.SetOutput(multiWriter)
 		}
-		defer logFile.Close()
-		multiWriter := io.MultiWriter(os.Stdout, logFile)
-		log.SetOutput(multiWriter)
 	} else {
 		log.SetOutput(os.Stdout)
 	}
