@@ -22,7 +22,7 @@
     Path to a local opkssh.exe file to install instead of downloading from GitHub.
 
 .PARAMETER InstallVersion
-    Specific version to install from GitHub (e.g., "v0.10.0").
+    Specific version to install from GitHub (e.g., "v0.20.0"). v0.19.0 or later.
     Default is "latest".
 
 .PARAMETER InstallDir
@@ -48,7 +48,7 @@
     Install from a local file instead of downloading.
 
 .EXAMPLE
-    .\Install-OpksshServer.ps1 -InstallVersion "v0.10.0" -Verbose
+    .\Install-OpksshServer.ps1 -InstallVersion "v0.20.0" -Verbose
     
     Install a specific version with verbose output.
 
@@ -77,7 +77,7 @@ param(
     })]
     [string]$InstallFrom = "",
 
-    [Parameter(HelpMessage="Version to install (e.g., 'v0.10.0' or 'latest')")]
+    [Parameter(HelpMessage="Version to install (e.g., 'v0.20.0' or 'latest')")]
     [string]$InstallVersion = "latest",
 
     [Parameter(HelpMessage="Installation directory for opkssh.exe")]
@@ -229,13 +229,13 @@ function Test-OpksshVersion {
     }
     
     # Minimum supported version
-    $minVersionString = "0.10.0"
+    $minVersionString = "0.19.0"
     $minVersion = [version]$minVersionString
     
     # Parse requested version (allow optional prerelease/build suffixes)
     $versionMatch = [regex]::Match($Version, '^v?(?<core>\d+\.\d+\.\d+)(?<suffix>[-+].+)?$')
     if (-not $versionMatch.Success) {
-        throw "Invalid version format: $Version. Use format 'v0.10.0' or '0.10.0' (optionally with -suffix)"
+        throw "Invalid version format: $Version. Use format 'v0.20.0' or '0.20.0' (optionally with -suffix)"
     }
     
     $versionString = $versionMatch.Groups['core'].Value
@@ -243,7 +243,7 @@ function Test-OpksshVersion {
     try {
         $requestedVersion = [version]$versionString
     } catch {
-        throw "Invalid version format: $Version. Use format 'v0.10.0' or '0.10.0' (optionally with -suffix)"
+        throw "Invalid version format: $Version. Use format 'v0.20.0' or '0.20.0' (optionally with -suffix)"
     }
     
     if ($requestedVersion -lt $minVersion) {
@@ -419,7 +419,7 @@ function Install-OpksshBinary {
         Write-Warning "Could not verify binary version: $($_.Exception.Message)"
     }
     
-    Write-Log "Installed opkssh to: $binaryPath" -Level Success
+    Write-Log "opkssh binary ready at: $binaryPath" -Level Success
     return $binaryPath
 }
 
@@ -476,6 +476,68 @@ function Install-UninstallScript {
     return $scriptPath
 }
 
+function Get-OpksshVerifyRejection {
+    <#
+    .SYNOPSIS
+        Lists the config files that an opkssh binary would refuse to use.
+    .DESCRIPTION
+        Runs "permissions check --json" with the given binary and returns one
+        "path: reason" string for each file whose owner or ACL opkssh verify
+        rejects. Returns nothing when verify would accept every file.
+    #>
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$BinaryPath
+    )
+
+    $report = & $BinaryPath permissions check --json | Out-String | ConvertFrom-Json
+    if (-not $report -or $null -eq $report.files) {
+        throw "Could not check the config files with this version of opkssh. Versions before v0.19.0 do not support the check."
+    }
+    foreach ($file in $report.files) {
+        if ($file.perms_error) {
+            "$($file.path): $($file.perms_error)"
+        }
+    }
+}
+
+function Assert-OpksshDirectoryTrusted {
+    <#
+    .SYNOPSIS
+        Throws if an existing directory could have been prepared by a standard user.
+    .DESCRIPTION
+        C:\ProgramData lets every local user create a directory, or a junction
+        that sends whatever the installer does there to another directory.
+        Paths that do not exist are accepted.
+    #>
+    param(
+        [Parameter(Mandatory=$true)]
+        [string[]]$Path
+    )
+
+    $trustedOwners = @(
+        'S-1-5-32-544',  # Administrators
+        'S-1-5-18',      # SYSTEM
+        [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    )
+    foreach ($dir in $Path) {
+        # Get-Item also finds a link whose target does not exist.
+        try {
+            $item = Get-Item -LiteralPath $dir -Force -ErrorAction Stop
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            continue
+        }
+        # First, because the owner of a link is read from the directory it points to.
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "$dir is a link to another directory, which the installer does not follow. Remove the link and run the installer again."
+        }
+        $owner = (Get-Acl -LiteralPath $dir).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($trustedOwners -notcontains $owner) {
+            throw "$dir is owned by $owner, not by Administrators. Check its content, then delete it or run: icacls `"$dir`" /setowner *S-1-5-32-544"
+        }
+    }
+}
+
 function New-OpksshConfiguration {
     <#
     .SYNOPSIS
@@ -499,11 +561,14 @@ function New-OpksshConfiguration {
         (Join-Path $ConfigPath "logs")
     )
     
-    # Create directories
+    Assert-OpksshDirectoryTrusted -Path $directories
+
+    # Create directories. Without -Force, New-Item fails if a user creates the
+    # directory after the check above.
     foreach ($dir in $directories) {
         if (-not (Test-Path $dir)) {
             if ($PSCmdlet.ShouldProcess($dir, "Create directory")) {
-                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                New-Item -ItemType Directory -Path $dir | Out-Null
                 Write-Verbose "  Created directory: $dir"
             }
         } else {
@@ -511,6 +576,24 @@ function New-OpksshConfiguration {
         }
     }
     
+    # C:\ProgramData lets every local user create files in a new subdirectory.
+    # Stop inheriting that before any file is written. opkssh verify also
+    # requires Administrators to own policy.d, and Windows can be set to make
+    # the admin's own account the owner.
+    if ($PSCmdlet.ShouldProcess($ConfigPath, "Restrict ACL to Administrators, SYSTEM and $AuthCmdUser (read)")) {
+        & icacls.exe $ConfigPath '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "${AuthCmdUser}:(OI)(CI)RX" '/Q' | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to restrict the ACL of $ConfigPath (icacls exit code $LASTEXITCODE)"
+        }
+        foreach ($dir in $ConfigPath, (Join-Path $ConfigPath "policy.d")) {
+            & icacls.exe $dir '/setowner' '*S-1-5-32-544' '/Q' | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to make Administrators the owner of $dir (icacls exit code $LASTEXITCODE)"
+            }
+        }
+        Write-Verbose "  Restricted $ConfigPath to Administrators and SYSTEM, with read access for $AuthCmdUser"
+    }
+
     # Define configuration files
     $authIdPath = Join-Path $ConfigPath "auth_id"
     $configYmlPath = Join-Path $ConfigPath "config.yml"
@@ -560,14 +643,6 @@ https://issuer.hello.coop app_xejobTKEsDNSRd5vofKB2iay_2rN 24h
         }
     }
     
-    # Grant opksshuser read access to config directory (inherited by files)
-    $configAcl = Get-Acl $ConfigPath
-    $readRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-        $AuthCmdUser, "ReadAndExecute", "ContainerInherit,ObjectInherit", "None", "Allow")
-    $configAcl.AddAccessRule($readRule)
-    Set-Acl -Path $ConfigPath -AclObject $configAcl
-    Write-Verbose "  Granted $AuthCmdUser read access to $ConfigPath"
-
     # Grant opksshuser write access to logs directory
     $logsDir = Join-Path $ConfigPath "logs"
     $logsAcl = Get-Acl $logsDir
@@ -916,6 +991,7 @@ function Install-OpksshServer {
     # This matches the Go-side permissions model which hard-codes this user.
     $AuthCmdUser = "opksshuser"
     
+    $stagingDir = Join-Path $InstallDir "staging-$([Guid]::NewGuid())"
     try {
         Write-Host ""
         Write-Host "========================================" -ForegroundColor Cyan
@@ -947,14 +1023,15 @@ function Install-OpksshServer {
         Write-Host "  Auth user: $AuthCmdUser" -ForegroundColor Green
         Write-Host ""
         
-        # Step 5: Install binary
+        # Step 5: Get the new binary. It replaces the installed one only after
+        # step 8 has shown that it accepts the config files.
         Write-Host "[5/11] Installing opkssh binary..." -ForegroundColor Yellow
-        $binaryPath = Install-OpksshBinary -InstallDir $InstallDir `
-                                           -LocalFile $InstallFrom `
-                                           -Version $InstallVersion `
-                                           -Architecture $arch `
-                                           -GitHubRepo $GitHubRepo
-        Write-Host "  Installed: $binaryPath" -ForegroundColor Green
+        $binaryPath = Join-Path $InstallDir "opkssh.exe"
+        $stagedBinary = Install-OpksshBinary -InstallDir $stagingDir `
+                                             -LocalFile $InstallFrom `
+                                             -Version $InstallVersion `
+                                             -Architecture $arch `
+                                             -GitHubRepo $GitHubRepo
 
         # Grant opksshuser read+execute access to the binary directory
         $binAcl = Get-Acl $InstallDir
@@ -992,18 +1069,28 @@ function Install-OpksshServer {
             $permArgs += "-v"
         }
         
-        try {
-            & $binaryPath $permArgs
-            
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warning "Permission configuration returned non-zero exit code but continuing..."
-            } else {
-                Write-Host "  Permissions configured successfully" -ForegroundColor Green
-            }
-        } catch {
-            Write-Warning "Failed to configure permissions: $($_.Exception.Message)"
-            Write-Warning "You may need to run: & '$binaryPath' permissions fix"
+        & $stagedBinary $permArgs
+        $permissionsConfigured = $LASTEXITCODE -eq 0
+
+        # opkssh verify refuses config files with the wrong owner or with write
+        # access for other accounts. Installing a binary that refuses the
+        # files already here would end every opkssh login, so stop instead and
+        # leave the installed binary in place.
+        $rejected = @(Get-OpksshVerifyRejection -BinaryPath $stagedBinary)
+        if ($rejected.Count -gt 0) {
+            throw ("opkssh was not installed, because it would refuse to use these files:`n  " +
+                   ($rejected -join "`n  ") +
+                   "`nDelete any file that you did not create. Check the content of the others, then run" +
+                   "`n  icacls <file> /setowner *S-1-5-32-544" +
+                   "`n  icacls <file> /reset" +
+                   "`nfor each and run the installer again. For a plugin command see docs/policyplugins.md.")
         }
+        if (-not $permissionsConfigured) {
+            throw "opkssh was not installed, because it could not set the permissions of the config files. See the errors above."
+        }
+        Write-Host "  Permissions configured successfully" -ForegroundColor Green
+        Copy-Item $stagedBinary $binaryPath -Force
+        Write-Host "  Installed: $binaryPath" -ForegroundColor Green
         Write-Host ""
         
         # Step 9: Configure sshd
@@ -1094,6 +1181,7 @@ function Install-OpksshServer {
         $errorLogPath = Join-Path $ConfigPath "logs\opkssh-install-error.log"
         try {
             $errorDir = Split-Path $errorLogPath -Parent
+            Assert-OpksshDirectoryTrusted -Path $ConfigPath, $errorDir
             if (-not (Test-Path $errorDir)) {
                 New-Item -ItemType Directory -Path $errorDir -Force | Out-Null
             }
@@ -1117,6 +1205,10 @@ $($_.ScriptStackTrace)
         }
         
         throw
+    } finally {
+        if (Test-Path -LiteralPath $stagingDir) {
+            Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -1130,5 +1222,6 @@ if ($MyInvocation.InvocationName -ne '.') {
     catch {
         # Final catch to improve error display.
         $_.Exception | Write-Host -ForegroundColor Red
+        exit 1
     }
 }

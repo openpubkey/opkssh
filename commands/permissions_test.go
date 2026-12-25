@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/openpubkey/opkssh/policy"
@@ -342,4 +343,139 @@ type chownFailingFileSystem struct {
 
 func (c *chownFailingFileSystem) Chown(path string, owner string, group string) error {
 	return fmt.Errorf("chown not permitted in test")
+}
+
+func TestPermissionsCheck_ReportsWhatVerifyWouldRefuse(t *testing.T) {
+	baseDir := policy.GetSystemConfigBasePath()
+	plugin := filepath.Join(baseDir, "policy.d", "example.yml")
+	notes := filepath.Join(baseDir, "policy.d", "notes.txt")
+	command := filepath.Join(baseDir, "plugin-cmd")
+	usersCanWrite := errors.New("write access (0x6) is granted to (BUILTIN\\Users S-1-5-32-545)")
+
+	tests := []struct {
+		name          string
+		permErrors    map[string]error
+		pluginCommand string
+		windowsOnly   bool
+		wantProblem   string
+		wantFile      string
+	}{
+		{
+			name:        "plugin config",
+			permErrors:  map[string]error{plugin: usersCanWrite},
+			wantProblem: plugin + ": " + usersCanWrite.Error(),
+			wantFile:    plugin,
+		},
+		{
+			name:        "plugin command",
+			permErrors:  map[string]error{command: usersCanWrite},
+			wantProblem: command + ": " + usersCanWrite.Error(),
+			wantFile:    command,
+		},
+		{
+			name:        "the command of a refused plugin config is not checked",
+			permErrors:  map[string]error{plugin: usersCanWrite, command: usersCanWrite},
+			wantProblem: plugin + ": " + usersCanWrite.Error(),
+			wantFile:    plugin,
+		},
+		{
+			name:          "a plugin command that does not exist is not a permission problem",
+			pluginCommand: filepath.Join(baseDir, "missing-cmd"),
+			permErrors:    map[string]error{filepath.Join(baseDir, "missing-cmd"): usersCanWrite},
+		},
+		{
+			name:       "other files in policy.d are not plugin configs",
+			permErrors: map[string]error{notes: usersCanWrite},
+		},
+		{
+			name:        "config directory",
+			permErrors:  map[string]error{baseDir: usersCanWrite},
+			windowsOnly: true,
+			wantProblem: baseDir + ": " + usersCanWrite.Error(),
+			wantFile:    baseDir,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.windowsOnly && runtime.GOOS != "windows" {
+				t.Skip("only Windows checks the config directory itself")
+			}
+			vfs := afero.NewMemMapFs()
+			writeCompleteConfig(t, vfs)
+			if tt.pluginCommand == "" {
+				tt.pluginCommand = command
+			}
+			// Single quotes and a YAML block keep the backslashes of a Windows path.
+			pluginConfig := "name: x\ncommand: |-\n  '" + tt.pluginCommand + "' --flag\n"
+			require.NoError(t, afero.WriteFile(vfs, plugin, []byte(pluginConfig), 0o640))
+			require.NoError(t, afero.WriteFile(vfs, command, []byte("#!/bin/sh\n"), 0o755))
+			require.NoError(t, afero.WriteFile(vfs, notes, []byte("x"), 0o640))
+			stdOut := &bytes.Buffer{}
+			p := newTestPermissionsCmd(vfs, stdOut)
+			p.FileSystem.(*ownerStubFileSystem).permErrors = tt.permErrors
+			p.JsonOutput = true
+
+			err := p.Check()
+
+			var report checkReport
+			require.NoError(t, json.Unmarshal(stdOut.Bytes(), &report))
+			if tt.wantProblem == "" {
+				require.NoError(t, err)
+				require.True(t, report.Ok)
+				return
+			}
+			require.EqualError(t, err, "permissions check failed: 1 problems found")
+			require.Equal(t, []string{tt.wantProblem}, report.Problems)
+			last := report.Files[len(report.Files)-1]
+			require.Equal(t, checkResult{Path: tt.wantFile, Exists: true, PermsErr: usersCanWrite.Error()}, last)
+		})
+	}
+}
+
+// A file planted by a standard user must not become administrator-owned,
+// because opkssh verify would then trust it.
+func TestPermissionsFix_LeavesUntrustedFilesAlone(t *testing.T) {
+	baseDir := policy.GetSystemConfigBasePath()
+	authID := policy.SystemDefaultPolicyPath
+	providers := policy.SystemDefaultProvidersPath
+	configYml := filepath.Join(baseDir, "config.yml")
+	plugin := filepath.Join(baseDir, "policy.d", "plugin.yml")
+
+	tests := []struct {
+		name        string
+		untrusted   string
+		wantChowned []string
+	}{
+		{name: "all files trusted", wantChowned: []string{authID, providers, configYml, plugin}},
+		{name: "auth_id", untrusted: authID, wantChowned: []string{providers, configYml, plugin}},
+		{name: "providers", untrusted: providers, wantChowned: []string{authID, configYml, plugin}},
+		{name: "config.yml", untrusted: configYml, wantChowned: []string{authID, providers, plugin}},
+		{name: "plugin config", untrusted: plugin, wantChowned: []string{authID, providers, configYml}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			vfs := afero.NewMemMapFs()
+			for _, path := range []string{authID, providers, configYml, plugin} {
+				require.NoError(t, afero.WriteFile(vfs, path, []byte("x"), 0o640))
+			}
+			out := &bytes.Buffer{}
+			p := newTestPermissionsCmd(vfs, out)
+			mfs := &mockFileSystem{fs: vfs}
+			if tt.untrusted != "" {
+				mfs.untrustedOwners = map[string]error{tt.untrusted: errors.New("owned by alice")}
+			}
+			p.FileSystem = mfs
+			p.Yes = true
+
+			err := p.Fix()
+
+			require.Equal(t, tt.wantChowned, mfs.Chowned)
+			if tt.untrusted == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, "fix completed with 1 errors")
+			require.Contains(t, out.String(), "chown "+tt.untrusted+": owned by alice")
+		})
+	}
 }

@@ -129,7 +129,18 @@ jobs:
     - name: Build opkssh
       run: go build -v -o opkssh.exe
     
+    # This runner keeps v0.20.0 until the reinstall steps below, which then test
+    # an upgrade. The other runners start with a fresh install.
+    - name: Install v0.20.0 to upgrade from
+      if: matrix.runner == 'windows-2022'
+      run: |
+        Invoke-WebRequest -Uri 'https://github.com/openpubkey/opkssh/releases/download/v0.20.0/Install-OpksshServer.ps1' -OutFile install-v0.20.0.ps1
+        powershell -ExecutionPolicy Bypass -File install-v0.20.0.ps1 -InstallVersion v0.20.0 -NoSshdRestart
+        & 'C:\Program Files\opkssh\opkssh.exe' --version
+        if ($LASTEXITCODE -ne 0) { throw "FAIL: v0.20.0 was not installed" }
+
     - name: Install opkssh with local binary
+      if: matrix.runner != 'windows-2022'
       run: |
         powershell -ExecutionPolicy Bypass -File "scripts/windows/Install-OpksshServer.ps1" `
           -InstallFrom "$PWD\opkssh.exe" `
@@ -175,6 +186,67 @@ jobs:
         & 'C:\Program Files\opkssh\opkssh.exe' login github --print-id-token
     
     - name: Test SSH connection with opkssh (should pass)
+      run: |
+        ssh -o StrictHostKeyChecking=no -o PasswordAuthentication=no runneradmin@localhost dir
+
+    - name: Build a second opkssh binary to reinstall with
+      run: |
+        # Different flags, so that its hash shows which binary is installed.
+        go build -ldflags "-s -w" -o opkssh-reinstall.exe
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ((Get-FileHash opkssh-reinstall.exe).Hash -eq (Get-FileHash 'C:\Program Files\opkssh\opkssh.exe').Hash) {
+          throw "FAIL: the two binaries are identical, so the reinstall tests would prove nothing"
+        }
+
+    - name: Reinstall is refused while auth_id is writable by Users
+      run: |
+        $installed = 'C:\Program Files\opkssh\opkssh.exe'
+        $before = (Get-FileHash $installed).Hash
+        icacls 'C:\ProgramData\opk\auth_id' /grant '*S-1-5-32-545:(W)'
+
+        $output = powershell -ExecutionPolicy Bypass -File "scripts/windows/Install-OpksshServer.ps1" `
+          -InstallFrom "$PWD\opkssh-reinstall.exe" `
+          -NoSshdRestart 2>&1 | Out-String
+        $exitCode = $LASTEXITCODE
+        Write-Host $output
+
+        if ($exitCode -eq 0) {
+          throw "FAIL: the installer succeeded although auth_id is writable by Users"
+        }
+        if ($output -notmatch 'opkssh was not installed' -or $output -notmatch 'auth_id: write access') {
+          throw "FAIL: the installer did not say that auth_id is the reason"
+        }
+        if ((Get-FileHash $installed).Hash -ne $before) {
+          throw "FAIL: the installed binary was replaced"
+        }
+        Write-Host "PASS: the reinstall was refused and the installed binary was left in place"
+        exit 0
+
+    # v0.20.0 does not check the ACL that made the new version refuse auth_id.
+    - name: Users of v0.20.0 can still log in after the refused upgrade
+      if: matrix.runner == 'windows-2022'
+      run: |
+        ssh -o StrictHostKeyChecking=no -o PasswordAuthentication=no runneradmin@localhost dir
+
+    - name: Reinstall succeeds once auth_id is fixed
+      run: |
+        # The commands the installer told the admin to run.
+        icacls 'C:\ProgramData\opk\auth_id' /setowner '*S-1-5-32-544'
+        icacls 'C:\ProgramData\opk\auth_id' /reset
+
+        powershell -ExecutionPolicy Bypass -File "scripts/windows/Install-OpksshServer.ps1" `
+          -InstallFrom "$PWD\opkssh-reinstall.exe" `
+          -NoSshdRestart
+        if ($LASTEXITCODE -ne 0) {
+          throw "FAIL: the installer failed after auth_id was fixed"
+        }
+        $installedHash = (Get-FileHash 'C:\Program Files\opkssh\opkssh.exe').Hash
+        if ($installedHash -ne (Get-FileHash "$PWD\opkssh-reinstall.exe").Hash) {
+          throw "FAIL: the new binary was not installed"
+        }
+        Write-Host "PASS: the reinstall replaced the binary"
+
+    - name: Test SSH connection after reinstall (should pass)
       run: |
         ssh -o StrictHostKeyChecking=no -o PasswordAuthentication=no runneradmin@localhost dir
     

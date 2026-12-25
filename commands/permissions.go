@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -137,6 +138,32 @@ type checkResult struct {
 	ACLProblems []string `json:"acl_problems,omitempty"`
 }
 
+// pluginCommand returns the command file that the plugin config at
+// configPath runs. ok is false when the config can't be read or names a
+// command that does not exist: verify fails such a plugin whatever the
+// permissions are.
+func (p *PermissionsCmd) pluginCommand(configPath string) (command string, ok bool) {
+	configYAML, err := p.FileSystem.ReadFile(configPath)
+	if err != nil {
+		return "", false
+	}
+	command, err = plugins.CommandPath(configYAML)
+	if err != nil {
+		return "", false
+	}
+	exists, err := p.FileSystem.Exists(command)
+	return command, err == nil && exists
+}
+
+// chownIfTrusted changes the owner of path unless a standard user could have
+// created it.
+func (p *PermissionsCmd) chownIfTrusted(path string, owner string, group string) error {
+	if err := p.FileSystem.CheckTrustedOwner(path); err != nil {
+		return err
+	}
+	return p.FileSystem.Chown(path, owner, group)
+}
+
 // Check verifies permissions and ownership for opkssh files.
 func (p *PermissionsCmd) Check() error {
 	problems := []string{}
@@ -241,6 +268,40 @@ func (p *PermissionsCmd) Check() error {
 			cr.PermsErr = err.Error()
 		}
 		results = append(results, cr)
+	}
+
+	// Policy plugins: opkssh verify ignores a plugin whose config or command
+	// file has the wrong owner or can be written by others.
+	pf := files.RequiredPerms.PluginFile
+	verifyAccepts := func(path string, modes []fs.FileMode, owner string) bool {
+		err := p.FileSystem.CheckPerm(path, modes, owner, "")
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", path, err))
+			results = append(results, checkResult{Path: path, Exists: true, PermsErr: err.Error()})
+		}
+		return err == nil
+	}
+	if dir, err := p.FileSystem.Open(pluginsDir); err == nil {
+		entries, _ := dir.Readdir(-1)
+		dir.Close()
+		for _, entry := range entries {
+			path := filepath.Join(pluginsDir, entry.Name())
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yml") {
+				continue
+			}
+			if !verifyAccepts(path, []fs.FileMode{pf.Mode}, pf.Owner) {
+				continue
+			}
+			if command, ok := p.pluginCommand(path); ok {
+				verifyAccepts(command, plugins.RequiredPolicyCmdPerms(), pf.Owner)
+			}
+		}
+	}
+
+	// %ProgramData% lets every user create files in a new subdirectory, so on
+	// Windows the config directory itself has to be checked. /etc does not.
+	if runtime.GOOS == "windows" {
+		verifyAccepts(policy.GetSystemConfigBasePath(), nil, sp.Owner)
 	}
 
 	if p.JsonOutput {
@@ -388,7 +449,7 @@ func (p *PermissionsCmd) Fix() error {
 	if err := p.FileSystem.Chmod(systemPolicy, sp.Mode); err != nil {
 		errorsFound = append(errorsFound, "chmod "+systemPolicy+": "+err.Error())
 	}
-	if err := p.FileSystem.Chown(systemPolicy, sp.Owner, sp.Group); err != nil {
+	if err := p.chownIfTrusted(systemPolicy, sp.Owner, sp.Group); err != nil {
 		errorsFound = append(errorsFound, "chown "+systemPolicy+": "+err.Error())
 	}
 
@@ -425,7 +486,7 @@ func (p *PermissionsCmd) Fix() error {
 		if err := p.FileSystem.Chmod(providersFile, pv.Mode); err != nil {
 			errorsFound = append(errorsFound, "chmod "+providersFile+": "+err.Error())
 		}
-		if err := p.FileSystem.Chown(providersFile, pv.Owner, pv.Group); err != nil {
+		if err := p.chownIfTrusted(providersFile, pv.Owner, pv.Group); err != nil {
 			errorsFound = append(errorsFound, "chown "+providersFile+": "+err.Error())
 		}
 	}
@@ -435,7 +496,7 @@ func (p *PermissionsCmd) Fix() error {
 		if err := p.FileSystem.Chmod(configFile, cp.Mode); err != nil {
 			errorsFound = append(errorsFound, "chmod "+configFile+": "+err.Error())
 		}
-		if err := p.FileSystem.Chown(configFile, cp.Owner, cp.Group); err != nil {
+		if err := p.chownIfTrusted(configFile, cp.Owner, cp.Group); err != nil {
 			errorsFound = append(errorsFound, "chown "+configFile+": "+err.Error())
 		}
 	}
@@ -454,7 +515,7 @@ func (p *PermissionsCmd) Fix() error {
 				if err := p.FileSystem.Chmod(path, pf.Mode); err != nil {
 					errorsFound = append(errorsFound, "chmod "+path+": "+err.Error())
 				}
-				if err := p.FileSystem.Chown(path, pf.Owner, pf.Group); err != nil {
+				if err := p.chownIfTrusted(path, pf.Owner, pf.Group); err != nil {
 					errorsFound = append(errorsFound, "chown "+path+": "+err.Error())
 				}
 				// On Windows, ensure ACLs for plugin files as well
