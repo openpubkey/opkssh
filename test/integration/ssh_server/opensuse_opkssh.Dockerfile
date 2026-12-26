@@ -1,5 +1,5 @@
 # Stage 1: Build the Go binary
-FROM golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf as builder
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a as builder
 
 # Set destination for COPY
 WORKDIR /app
