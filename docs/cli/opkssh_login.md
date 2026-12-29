@@ -34,7 +34,6 @@ opkssh login [alias] [flags]
 
 ```
       --auto-refresh                 Automatically refresh PK token after login
-      --compress-pk-token            Compress the PK token in the SSH certificate. Useful for very large >100kb PK Tokens.
       --config-path string           Path to the client config file. Default: ~/.opk/config.yml on linux and %APPDATA%\.opk\config.yml on windows
       --configure                    Apply changes to ssh config and create ~/.ssh/opkssh directory
       --create-config                Creates a client config file if it does not exist

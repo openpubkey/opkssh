@@ -164,7 +164,6 @@ searched; pass their path instead.`,
 	var logDirArg string
 	var providerArg string
 	var sendAccessTokenArg bool
-	var compressPKTokenArg bool
 	var disableBrowserOpenArg bool
 	var printIdTokenArg bool
 	var printKeyArg bool
@@ -219,7 +218,6 @@ Arguments:
 			login := commands.NewLogin(autoRefreshArg, configPathArg, createConfigArg, configureArg, logDirArg,
 				sendAccessTokenArg, disableBrowserOpenArg, printIdTokenArg, providerArg, printKeyArg, keyPathArg,
 				providerAliasArg, keyTypeArg, remoteRedirectURIArg, inspectCertArg, principalsArg, agentLifetimeArg)
-			login.CompressPKToken = compressPKTokenArg
 			// Loading the certificate into ssh-agent is opt-in via --ssh-agent.
 			login.AddKeyToAgent = sshAgentArg
 			if err := login.Run(ctx); err != nil {
@@ -240,7 +238,6 @@ Arguments:
 	loginCmd.Flags().BoolVar(&disableBrowserOpenArg, "disable-browser-open", false, "Set this flag to disable opening the browser. Useful for choosing the browser you want to use")
 	loginCmd.Flags().BoolVar(&printIdTokenArg, "print-id-token", false, "Set this flag to print out the contents of the id_token. Useful for inspecting claims")
 	loginCmd.Flags().BoolVar(&sendAccessTokenArg, "send-access-token", false, "Set this flag to send the Access Token as well as the PK Token in the SSH cert. The Access Token is used to call the userinfo endpoint to get claims not included in the ID Token")
-	loginCmd.Flags().BoolVar(&compressPKTokenArg, "compress-pk-token", false, "Compress the PK token in the SSH certificate. Useful for very large >100kb PK Tokens.")
 	loginCmd.Flags().StringVar(&providerArg, "provider", "", "OpenID Provider specification in the format: <issuer>,<client_id> or <issuer>,<client_id>,<client_secret> or <issuer>,<client_id>,<client_secret>,<scopes>")
 	loginCmd.Flags().BoolVarP(&printKeyArg, "print-key", "p", false, "Print the raw private key and SSH cert to stdout instead of writing them to the filesystem")
 	loginCmd.Flags().BoolVar(&inspectCertArg, "inspect-cert", false, "Print a human-readable inspection of the generated SSH certificate (public information only)")

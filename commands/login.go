@@ -17,11 +17,9 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -92,7 +90,6 @@ type LoginCmd struct {
 	ConfigureArg          bool   // Apply changes to ssh config and create ~/.ssh/opkssh directory
 	LogDirArg             string // Directory to write output logs
 	SendAccessTokenArg    bool   // Send the Access Token as well as the PK Token in the SSH cert. The Access Token is used to call the userinfo endpoint to get claims not included in the ID Token
-	CompressPKToken       bool   // Compress the PK token for use with a compatible verifier.
 	DisableBrowserOpenArg bool   // Disable opening the browser. Useful for choosing the browser you want to use
 	PrintIdTokenArg       bool   // Print out the contents of the id_token. Useful for inspecting claims and troubleshooting
 	KeyPathArg            string // Path where SSH private key is written
@@ -591,7 +588,7 @@ func (l *LoginCmd) login(ctx context.Context, provider providers.OpenIdProvider,
 		l.PrincipalsArg = []string{"opkssh-wildcard"}
 	}
 
-	certBytes, seckeySshPem, err := createSSHCertWithAccessToken(pkt, accessToken, signer, l.PrincipalsArg, l.CompressPKToken)
+	certBytes, seckeySshPem, err := createSSHCertWithAccessToken(pkt, accessToken, signer, l.PrincipalsArg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate SSH cert: %w", err)
 	}
@@ -682,8 +679,6 @@ func (l *LoginCmd) LoginWithRefresh(ctx context.Context, provider providers.Refr
 			if err != nil {
 				return err
 			}
-			loginResult.pkt = refreshedPkt
-
 			var accessToken []byte
 			if l.SendAccessTokenArg {
 				accessToken = loginResult.client.GetAccessToken()
@@ -692,7 +687,7 @@ func (l *LoginCmd) LoginWithRefresh(ctx context.Context, provider providers.Refr
 				}
 			}
 
-			certBytes, seckeySshPem, err := createSSHCertWithAccessToken(loginResult.pkt, accessToken, loginResult.signer, loginResult.PrincipalsArg, l.CompressPKToken)
+			certBytes, seckeySshPem, err := createSSHCertWithAccessToken(refreshedPkt, accessToken, loginResult.signer, loginResult.PrincipalsArg)
 			if err != nil {
 				return fmt.Errorf("failed to generate SSH cert: %w", err)
 			}
@@ -707,18 +702,12 @@ func (l *LoginCmd) LoginWithRefresh(ctx context.Context, provider providers.Refr
 			// initial login and stops participating once its lifetime elapses.
 			l.maybeAddCertToAgent(certBytes, loginResult.signer)
 
-			comPkt, err := refreshedPkt.Compact()
+			_, payloadB64, _, err := oidc.SplitCompact(refreshedPkt.FreshIDToken)
 			if err != nil {
-				return err
+				return fmt.Errorf("malformed refreshed ID token: %w", err)
 			}
 
-			payloadB64 := payloadFromCompactPkt(comPkt)
-			payload, err := base64.RawURLEncoding.DecodeString(string(payloadB64))
-			if err != nil {
-				return fmt.Errorf("refreshed ID token payload is not base64 encoded: %w", err)
-			}
-
-			if err = json.Unmarshal(payload, &claims); err != nil {
+			if err := oidc.ParseJWTSegment(payloadB64, &claims); err != nil {
 				return fmt.Errorf("malformed refreshed ID token payload: %w", err)
 			}
 		}
@@ -917,15 +906,11 @@ func parseDurationOrSeconds(s string) (time.Duration, error) {
 }
 
 func createSSHCert(pkt *pktoken.PKToken, signer crypto.Signer, principals []string) ([]byte, []byte, error) {
-	return createSSHCertWithAccessToken(pkt, nil, signer, principals, false)
+	return createSSHCertWithAccessToken(pkt, nil, signer, principals)
 }
 
-func createSSHCertWithAccessToken(pkt *pktoken.PKToken, accessToken []byte, signer crypto.Signer, principals []string, compressPKToken bool) ([]byte, []byte, error) {
-	makeCertificate := sshcert.New
-	if compressPKToken {
-		makeCertificate = sshcert.NewCompressed
-	}
-	cert, err := makeCertificate(pkt, accessToken, principals)
+func createSSHCertWithAccessToken(pkt *pktoken.PKToken, accessToken []byte, signer crypto.Signer, principals []string) ([]byte, []byte, error) {
+	cert, err := sshcert.New(pkt, accessToken, principals)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1255,11 +1240,4 @@ func gitlabCiIssuer() string {
 		return issuer
 	}
 	return "https://gitlab.com"
-}
-
-// payloadFromCompactPkt extracts the payload from a compact PK Token which
-// is always the third part of the '.' separated string.
-func payloadFromCompactPkt(compactPkt []byte) []byte {
-	parts := bytes.Split(compactPkt, []byte("."))
-	return parts[2]
 }
