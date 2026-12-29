@@ -17,6 +17,7 @@
 package sshcert
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -29,6 +30,7 @@ import (
 	"github.com/openpubkey/openpubkey/pktoken"
 	"github.com/openpubkey/openpubkey/providers"
 	"github.com/openpubkey/openpubkey/verifier"
+	"github.com/openpubkey/opkssh/internal/tokencompression"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 )
@@ -218,4 +220,109 @@ func TestSshCertCreation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSignCertAutomaticCompression(t *testing.T) {
+	t.Parallel()
+	roles := make([]string, 2400)
+	for i := range roles {
+		roles[i] = fmt.Sprintf("project-%05d-development-environment-deployer", i)
+	}
+	caSigner, err := newSshSignerFromPem(caSecretKey)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name           string
+		roles          []string
+		accessToken    string
+		wantOversized  bool
+		wantCompressed bool
+	}{
+		{name: "fits without compression"},
+		{name: "fits after compression", roles: roles, wantCompressed: true},
+		{
+			name:          "still oversized after compression",
+			roles:         roles,
+			accessToken:   strings.Repeat("a", tokencompression.LinuxExecStringLimit),
+			wantOversized: true,
+		},
+		{
+			name:          "token exceeds decompression limit",
+			roles:         []string{strings.Repeat("a", maxCompressedPKTokenOutput)},
+			wantOversized: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			op, _, template, err := providers.NewMockProvider(providers.DefaultMockProviderOpts())
+			require.NoError(t, err)
+			template.ExtraClaims = map[string]any{"roles": tt.roles}
+			opkClient, err := client.New(op)
+			require.NoError(t, err)
+			pkt, err := opkClient.Auth(ctx)
+			require.NoError(t, err)
+			compact, err := pkt.Compact()
+			require.NoError(t, err)
+			cert, err := New(pkt, []byte(tt.accessToken), nil)
+			require.NoError(t, err)
+
+			original := *cert.SshCert
+			require.NoError(t, original.SignCert(rand.Reader, caSigner))
+			originalFields := strings.Fields(string(ssh.MarshalAuthorizedKey(&original)))
+			require.Equal(t, tt.wantOversized || tt.wantCompressed, len(originalFields[1]) >= tokencompression.LinuxExecStringLimit)
+
+			signed, err := cert.SignCert(caSigner)
+			require.NoError(t, err)
+			fields := strings.Fields(string(ssh.MarshalAuthorizedKey(signed)))
+			require.Equal(t, tt.wantOversized, len(fields[1]) >= tokencompression.LinuxExecStringLimit)
+			extension := signed.Extensions["openpubkey-pkt"]
+			if tt.wantCompressed {
+				require.True(t, strings.HasPrefix(extension, pkTokenGzipPrefix))
+			} else {
+				require.Equal(t, string(compact), extension)
+			}
+
+			parsed, err := NewFromAuthorizedKey(fields[0], fields[1])
+			require.NoError(t, err)
+			require.Equal(t, tt.accessToken, parsed.GetAccessToken())
+			require.NoError(t, parsed.VerifyCaSig(caPubkey))
+			pktVerifier, err := verifier.New(op)
+			require.NoError(t, err)
+			verified, err := parsed.VerifySshPktCert(ctx, *pktVerifier)
+			require.NoError(t, err)
+			verifiedCompact, err := verified.Compact()
+			require.NoError(t, err)
+			require.Equal(t, compact, verifiedCompact)
+		})
+	}
+}
+
+func TestCompressedPKTokenLimits(t *testing.T) {
+	t.Parallel()
+
+	maximum := strings.Repeat("a", maxCompressedPKTokenOutput)
+	encoded, err := tokencompression.Gzip(maximum)
+	require.NoError(t, err)
+	member := string(encoded)
+	decoded, err := decompressPKToken(member)
+	require.NoError(t, err)
+	require.Equal(t, maximum, string(decoded))
+
+	var buffer strings.Builder
+	writer := gzip.NewWriter(&buffer)
+	_, err = writer.Write([]byte(maximum + "a"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Flush())
+	// There is no gzip trailer yet. A reader that consumes beyond the limit
+	// will encounter unexpected EOF instead of reporting the size limit.
+	_, err = decompressPKToken(buffer.String())
+	require.ErrorContains(t, err, "decompressed PK token exceeds")
+	require.NoError(t, writer.Close())
+
+	_, err = decompressPKToken(buffer.String())
+	require.ErrorContains(t, err, "decompressed PK token exceeds")
+	_, err = decompressPKToken(member[:len(member)-1])
+	require.Error(t, err)
+	_, err = decompressPKToken(member + member)
+	require.ErrorContains(t, err, "trailing data")
 }

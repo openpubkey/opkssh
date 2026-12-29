@@ -41,6 +41,7 @@ import (
 	"github.com/openpubkey/openpubkey/providers"
 	"github.com/openpubkey/openpubkey/util"
 	"github.com/openpubkey/opkssh/commands/config"
+	"github.com/openpubkey/opkssh/internal/tokencompression"
 	"github.com/openpubkey/opkssh/sshcert"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/require"
@@ -1231,11 +1232,20 @@ func (c *writeCountingFs) count() int {
 func TestLoginWithRefreshWritesKeysToDestination(t *testing.T) {
 	// Short expiry: LoginWithRefresh waits until ~1 minute before expiry, so a
 	// near-term exp makes the first refresh fire right away.
+	roles := make([]string, 2400)
+	for i := range roles {
+		roles[i] = fmt.Sprintf("project-%05d-development-environment-deployer", i)
+	}
 	shortExp := map[string]any{
 		"email": "arthur.aardvark@example.com",
 		"exp":   time.Now().Add(15 * time.Second).Unix(),
+		"roles": roles,
 	}
-	_, _, mockOp := Mocks(t, ECDSA, shortExp)
+	initialPkt, _, mockOp := Mocks(t, ECDSA, shortExp)
+	initialCompact, err := initialPkt.Compact()
+	require.NoError(t, err)
+	const previousCompressionLimit = 256 * 1024
+	require.Less(t, len(initialCompact), previousCompressionLimit)
 
 	refreshable, ok := mockOp.(providers.RefreshableOpenIdProvider)
 	require.True(t, ok, "mock provider must support refresh")
@@ -1262,9 +1272,6 @@ func TestLoginWithRefreshWritesKeysToDestination(t *testing.T) {
 	require.Eventually(t, func() bool { return fs.count() >= 2 }, 5*time.Second, 5*time.Millisecond,
 		"expected the refresh loop to re-write the key via writeKeysToDestination")
 
-	// The key/cert must be at the -i path (never the default or opkssh dir).
-	assertKeyPairAt(t, fs, iPath)
-
 	cancel()
 	select {
 	case err := <-errCh:
@@ -1272,6 +1279,21 @@ func TestLoginWithRefreshWritesKeysToDestination(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("LoginWithRefresh did not return after context cancellation")
 	}
+
+	assertKeyPairAt(t, fs, iPath)
+	certBytes, err := afero.ReadFile(fs, iPath+"-cert.pub")
+	require.NoError(t, err)
+	fields := strings.Fields(string(certBytes))
+	require.GreaterOrEqual(t, len(fields), 2)
+	require.Less(t, len(fields[1]), tokencompression.LinuxExecStringLimit)
+	cert, err := sshcert.NewFromAuthorizedKey(fields[0], fields[1])
+	require.NoError(t, err)
+	refreshedPkt, err := cert.GetPKToken()
+	require.NoError(t, err)
+	require.NotEmpty(t, refreshedPkt.FreshIDToken)
+	refreshedCompact, err := refreshedPkt.Compact()
+	require.NoError(t, err)
+	require.Greater(t, len(refreshedCompact), previousCompressionLimit)
 }
 
 // TestLoginWithRefreshUpdatesAgent covers the refresh path's use of the agent.

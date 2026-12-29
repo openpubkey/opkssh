@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/openpubkey/openpubkey/pktoken"
+	"github.com/openpubkey/opkssh/internal/tokencompression"
 )
 
 func PopulatePluginEnvVars(pkt *pktoken.PKToken, userInfoJson string, principal string, sshCert string, keyType string, extraArgs []string) (map[string]string, error) {
@@ -119,6 +120,28 @@ func PopulatePluginEnvVars(pkt *pktoken.PKToken, userInfoJson string, principal 
 		"OPKSSH_PLUGIN_USERINFO": userInfoJson,                     // what the userinfo endpoint returned if an access token was supplied (by default this the empty string)
 
 		"OPKSSH_PLUGIN_EXTRA_ARGS": extraArgsStr,
+	}
+
+	// Each of these structured values has a format that cannot start with the
+	// gzip marker. Leave scalar identity claims in their original format.
+	for _, name := range []string{
+		"OPKSSH_PLUGIN_PKT", "OPKSSH_PLUGIN_IDT", "OPKSSH_PLUGIN_PAYLOAD", "OPKSSH_PLUGIN_GROUPS", "OPKSSH_PLUGIN_K",
+	} {
+		value := tokens[name]
+		// execve counts the name, equals sign, value, and terminating NUL.
+		overhead := len(name) + 2
+		if overhead+len(value) <= tokencompression.LinuxExecStringLimit {
+			continue
+		}
+		compressed, err := tokencompression.Gzip(value)
+		if err != nil {
+			return nil, fmt.Errorf("compress policy plugin environment variable %s: %w", name, err)
+		}
+		encoded := "gzip-v1:" + base64.StdEncoding.EncodeToString(compressed)
+		if overhead+len(encoded) > tokencompression.LinuxExecStringLimit {
+			return nil, fmt.Errorf("policy plugin environment variable %s exceeds the %d-byte limit after compression", name, tokencompression.LinuxExecStringLimit)
+		}
+		tokens[name] = encoded
 	}
 
 	return tokens, nil

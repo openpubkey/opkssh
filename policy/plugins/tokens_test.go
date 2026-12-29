@@ -17,14 +17,19 @@
 package plugins
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/openpubkey/openpubkey/client"
 	"github.com/openpubkey/openpubkey/pktoken"
 	"github.com/openpubkey/openpubkey/providers"
+	"github.com/openpubkey/opkssh/internal/tokencompression"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,6 +54,46 @@ func CreateMockPKToken(t *testing.T, claims map[string]any) *pktoken.PKToken {
 	pkt, err := client.Auth(context.Background())
 	require.NoError(t, err)
 	return pkt
+}
+
+func TestPopulatePluginEnvVarsCompressesOversizedInputs(t *testing.T) {
+	const email = "alice@example.com"
+	groups := []string{strings.Repeat("development-deployer:", 8000)}
+	pkt := CreateMockPKToken(t, map[string]any{"email": email, "groups": groups})
+	compact, err := pkt.Compact()
+	require.NoError(t, err)
+	groupsJSON, err := json.Marshal(groups)
+	require.NoError(t, err)
+	// This value fits as an argument but exceeds the environment entry limit
+	// once the environment variable name and equals sign are included.
+	cert := strings.Repeat("a", tokencompression.LinuxExecStringLimit-len("OPKSSH_PLUGIN_K")-1)
+
+	tokens, err := PopulatePluginEnvVars(pkt, "", "alice", cert, "ssh-rsa", nil)
+	require.NoError(t, err)
+	require.Equal(t, email, tokens["OPKSSH_PLUGIN_EMAIL"])
+	for name, original := range map[string]string{
+		"OPKSSH_PLUGIN_PKT":     string(compact),
+		"OPKSSH_PLUGIN_IDT":     string(pkt.OpToken),
+		"OPKSSH_PLUGIN_PAYLOAD": base64.StdEncoding.EncodeToString(pkt.Payload),
+		"OPKSSH_PLUGIN_GROUPS":  string(groupsJSON),
+		"OPKSSH_PLUGIN_K":       cert,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Greater(t, len(name)+len(original)+2, tokencompression.LinuxExecStringLimit)
+			value := tokens[name]
+			require.LessOrEqual(t, len(name)+len(value)+2, tokencompression.LinuxExecStringLimit)
+			encoded, compressed := strings.CutPrefix(value, "gzip-v1:")
+			require.True(t, compressed)
+			member, err := base64.StdEncoding.DecodeString(encoded)
+			require.NoError(t, err)
+			reader, err := gzip.NewReader(bytes.NewReader(member))
+			require.NoError(t, err)
+			defer reader.Close()
+			decoded, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			require.Equal(t, original, string(decoded))
+		})
+	}
 }
 
 func TestNewTokens(t *testing.T) {

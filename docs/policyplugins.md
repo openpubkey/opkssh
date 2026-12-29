@@ -128,6 +128,15 @@ We provide the following values specified by [OpenSSHd AuthorizedKeysCommand TOK
 - OPKSSH_PLUGIN_GROUPS Groups claim (if present) of the identity.
 - OPKSSH_PLUGIN_USERINFO the results of userinfo endpoint. This is set to the empty string if no access token was provided in the SSH certificate. See send_access_token in [config.md](config.md) to see how to set an access token.
 
+### Handling large inputs
+
+If `OPKSSH_PLUGIN_PKT`, `OPKSSH_PLUGIN_IDT`, `OPKSSH_PLUGIN_PAYLOAD`,
+`OPKSSH_PLUGIN_GROUPS`, or `OPKSSH_PLUGIN_K` would exceed the 128 KiB Linux
+environment-entry limit, opkssh passes that value as `gzip-v1:<base64>`.
+To recover the original value, remove the `gzip-v1:` prefix, decode standard
+Base64, and decompress the gzip bytes. For `OPKSSH_PLUGIN_PKT`, the result is
+the compact PK token. Values that fit are passed in their usual format.
+
 ### Handling missing or empty claims
 
 Note that if an claim is not present we set to the empty string, "". For instance for an ID Token payload below, we set `OPKSSH_PLUGIN_AUD` and `OPKSSH_PLUGIN_EMAIL` to the empty string ("") since there is no `aud` claim and no email claim:

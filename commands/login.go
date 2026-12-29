@@ -17,11 +17,9 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -681,8 +679,6 @@ func (l *LoginCmd) LoginWithRefresh(ctx context.Context, provider providers.Refr
 			if err != nil {
 				return err
 			}
-			loginResult.pkt = refreshedPkt
-
 			var accessToken []byte
 			if l.SendAccessTokenArg {
 				accessToken = loginResult.client.GetAccessToken()
@@ -691,7 +687,7 @@ func (l *LoginCmd) LoginWithRefresh(ctx context.Context, provider providers.Refr
 				}
 			}
 
-			certBytes, seckeySshPem, err := createSSHCertWithAccessToken(loginResult.pkt, accessToken, loginResult.signer, loginResult.PrincipalsArg)
+			certBytes, seckeySshPem, err := createSSHCertWithAccessToken(refreshedPkt, accessToken, loginResult.signer, loginResult.PrincipalsArg)
 			if err != nil {
 				return fmt.Errorf("failed to generate SSH cert: %w", err)
 			}
@@ -706,18 +702,12 @@ func (l *LoginCmd) LoginWithRefresh(ctx context.Context, provider providers.Refr
 			// initial login and stops participating once its lifetime elapses.
 			l.maybeAddCertToAgent(certBytes, loginResult.signer)
 
-			comPkt, err := refreshedPkt.Compact()
+			_, payloadB64, _, err := oidc.SplitCompact(refreshedPkt.FreshIDToken)
 			if err != nil {
-				return err
+				return fmt.Errorf("malformed refreshed ID token: %w", err)
 			}
 
-			payloadB64 := payloadFromCompactPkt(comPkt)
-			payload, err := base64.RawURLEncoding.DecodeString(string(payloadB64))
-			if err != nil {
-				return fmt.Errorf("refreshed ID token payload is not base64 encoded: %w", err)
-			}
-
-			if err = json.Unmarshal(payload, &claims); err != nil {
+			if err := oidc.ParseJWTSegment(payloadB64, &claims); err != nil {
 				return fmt.Errorf("malformed refreshed ID token payload: %w", err)
 			}
 		}
@@ -1250,11 +1240,4 @@ func gitlabCiIssuer() string {
 		return issuer
 	}
 	return "https://gitlab.com"
-}
-
-// payloadFromCompactPkt extracts the payload from a compact PK Token which
-// is always the third part of the '.' separated string.
-func payloadFromCompactPkt(compactPkt []byte) []byte {
-	parts := bytes.Split(compactPkt, []byte("."))
-	return parts[2]
 }
