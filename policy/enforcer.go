@@ -55,6 +55,7 @@ type Enforcer struct {
 
 // type for Identity Token checkedClaims
 type checkedClaims struct {
+	Issuer      string              `json:"iss"`
 	Email       string              `json:"email"`
 	Sub         string              `json:"sub"`
 	ExtraClaims map[string][]string `json:"-"`
@@ -231,14 +232,30 @@ func warnIfEmailUnverified(claims *checkedClaims, identityAttribute string) {
 // allows an attacker check what identities and principals are allowed by the policy.F
 func (p *Enforcer) CheckPolicy(principalDesired string, pkt *pktoken.PKToken, userInfoJson string, sshCert string, keyType string, denyList DenyList, extraArgs []string) error {
 
-	var claims checkedClaims
-
-	if err := json.Unmarshal(pkt.Payload, &claims); err != nil {
+	var origClaims checkedClaims
+	if err := json.Unmarshal(pkt.Payload, &origClaims); err != nil {
 		return fmt.Errorf("error unmarshalling pk token payload: %w", err)
 	}
 	issuer, err := pkt.Issuer()
 	if err != nil {
 		return fmt.Errorf("error getting issuer from pk token: %w", err)
+	}
+
+	claims := origClaims
+	if len(pkt.FreshIDToken) > 0 {
+		effectivePayload, _, err := plugins.EffectiveIDToken(pkt)
+		if err != nil {
+			return err
+		}
+		var freshClaims checkedClaims
+		if err := json.Unmarshal(effectivePayload, &freshClaims); err != nil {
+			return fmt.Errorf("error unmarshalling refreshed ID token payload: %w", err)
+		}
+		if freshClaims.Issuer != issuer || freshClaims.Sub != origClaims.Sub {
+			return fmt.Errorf("refreshed ID token identity (iss=%q, sub=%q) does not match original PK token (iss=%q, sub=%q)",
+				freshClaims.Issuer, freshClaims.Sub, issuer, origClaims.Sub)
+		}
+		claims = freshClaims
 	}
 
 	// Enforce deny list first
@@ -252,6 +269,9 @@ func (p *Enforcer) CheckPolicy(principalDesired string, pkt *pktoken.PKToken, us
 			return fmt.Errorf("email claim is empty and email deny list is set")
 		}
 		if strings.EqualFold(claims.Email, email) {
+			return fmt.Errorf("denied email %s", email)
+		}
+		if len(pkt.FreshIDToken) > 0 && origClaims.Email != "" && strings.EqualFold(origClaims.Email, email) {
 			return fmt.Errorf("denied email %s", email)
 		}
 	}
