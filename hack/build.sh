@@ -6,7 +6,7 @@ set -eou pipefail
 
 pushd $SCRIPT_DIR/../
 
-GO_VERSION=${GO_VERSION:-"1.26.10"}
+GO_VERSION=${GO_VERSION:-"1.27.4"}
 
 mkdir -p .cache
 mkdir -p .mod-cache

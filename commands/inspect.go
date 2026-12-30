@@ -17,6 +17,7 @@
 package commands
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -237,7 +238,7 @@ func (i *InspectCmd) printJSON(data []byte) {
 }
 
 func (i *InspectCmd) printJSONObject(obj any) {
-	pretty, err := json.MarshalIndent(obj, "", "  ")
+	pretty, err := sortedJSON(obj)
 	if err != nil {
 		i.printf("Error pretty-printing: %v\n", err)
 		i.printf("%v\n", obj)
@@ -245,6 +246,22 @@ func (i *InspectCmd) printJSONObject(obj any) {
 	}
 
 	i.printf("%s\n", string(pretty))
+}
+
+// sortedJSON returns indented JSON with every object's fields sorted by name.
+// The key in a PK Token's CIC header writes its own fields in a random order.
+func sortedJSON(obj any) ([]byte, error) {
+	encoded, err := json.Marshal(obj)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	var fields any
+	if err := decoder.Decode(&fields); err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(fields, "", "  ")
 }
 
 func (i *InspectCmd) printTokenMetadata(pkt *pktoken.PKToken) {

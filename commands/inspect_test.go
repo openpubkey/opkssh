@@ -21,6 +21,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -67,6 +68,13 @@ func TestInspectCmdJson(t *testing.T) {
 			name:  "invalid JSON is printed as is",
 			print: func(i *InspectCmd) { i.printJSON([]byte(`{"name":`)) },
 			want:  "Error unmarshalling JSON: unexpected end of JSON input\n{\"name\":\n",
+		},
+		{
+			name: "fields are sorted",
+			print: func(i *InspectCmd) {
+				i.printJSONObject(map[string]any{"upk": json.RawMessage(`{"y":1798663761,"x":"<a>"}`)})
+			},
+			want: "{\n  \"upk\": {\n    \"x\": \"\\u003ca\\u003e\",\n    \"y\": 1798663761\n  }\n}\n",
 		},
 		{
 			name:  "value that can't be marshalled",
