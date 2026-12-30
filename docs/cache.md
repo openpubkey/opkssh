@@ -182,7 +182,7 @@ The installer can only label the directory if the opkssh SELinux policy it insta
 
 ## Proxies
 
-Requests to providers use the proxy you set with `env_vars` in `config.yml` (`HTTPS_PROXY`, `NO_PROXY`), with or without the cache. The 10-second timeout includes the time spent talking to the proxy. If `config.yml` can't be loaded, `env_vars` isn't applied and downloads go direct, as they would without the cache.
+Requests to providers use the proxy you set with `env_vars` in `config.yml` (`HTTPS_PROXY`, `NO_PROXY`), with or without the cache. The 10-second timeout includes the time spent talking to the proxy. If `config.yml` is absent, `env_vars` isn't applied and downloads go direct, as they would without the cache.
 
 ## Security considerations
 

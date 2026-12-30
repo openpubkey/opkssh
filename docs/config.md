@@ -133,8 +133,9 @@ sudo chown root:ubuntu /etc/opk/config.yml
 sudo chmod 640 /etc/opk/config.yml
 ```
 
-If the file has the wrong permissions or can't be parsed, `opkssh verify` logs
-the error and continues without it: no cache, deny lists or `env_vars`.
+If the file exists but has the wrong permissions, ownership, or can't be
+parsed, `opkssh verify` logs the error and rejects authentication so
+`deny_emails` and `deny_users` are never silently bypassed.
 
 ## Allowed OpenID Providers: `/etc/opk/providers` (Linux) or `%ProgramData%\opk\providers` (Windows)
 

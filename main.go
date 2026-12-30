@@ -378,45 +378,14 @@ Arguments:
 			log.Println("Providers loaded: ", providerPolicy.ToString())
 
 			v := commands.NewVerifyCmd(commands.OpkPolicyEnforcerFunc(userArg), serverConfigPathArg)
-			serverConfig, err := v.ReadFromServerConfig()
+			authKey, err := executeVerify(ctx, v, providerPolicy, cacheModeArg, userArg, typArg, certB64Arg, extraArgs)
 			if err != nil {
-				log.Println("Failed to load server configuration, continuing without it:", err)
-				serverConfig = &config.ServerConfig{}
-			}
-
-			cacheSettings, err := serverConfig.Cache.WithMode(cacheModeArg)
-			if err != nil {
-				log.Println(err)
 				return err
 			}
-			cacheCfg, cacheErr := cacheSettings.DiscoveryCacheConfig(v.Fs)
-			switch {
-			case cacheErr != nil:
-				// Caching is an availability optimization. A broken cache must
-				// not prevent authentication with freshly discovered keys.
-				log.Printf("Persistent JWKS cache disabled (--cache=%s): %v\n", cacheModeArg, cacheErr)
-			case cacheCfg.Cache == nil:
-				log.Printf("Persistent JWKS cache off (--cache=%s)\n", cacheModeArg)
-			default:
-				log.Printf("Persistent JWKS cache on (--cache=%s): %s, max_age %s, fallback_max_age %s\n",
-					cacheModeArg, cacheSettings.BaseDir, cacheCfg.StandardMaxAge, cacheCfg.FallbackMaxAge)
-			}
-			pktVerifier, err := providerPolicy.CreateVerifier(cacheCfg)
-			if err != nil {
-				log.Println("Failed to create pk token verifier (likely bad provider configuration):", err)
-				return err
-			}
-			v.PktVerifier = *pktVerifier
-
-			if authKey, err := v.AuthorizedKeysCommand(ctx, userArg, typArg, certB64Arg, extraArgs); err != nil {
-				log.Println("failed to verify:", err)
-				return err
-			} else {
-				log.Println("successfully verified")
-				// sshd is awaiting a specific line, which we print here. Printing anything else before or after will break our solution
-				fmt.Println(authKey)
-				return nil
-			}
+			log.Println("successfully verified")
+			// sshd is awaiting a specific line, which we print here. Printing anything else before or after will break our solution
+			fmt.Println(authKey)
+			return nil
 		},
 	}
 	defaultConfigPath := filepath.Join(policy.GetSystemConfigBasePath(), "config.yml")
@@ -665,4 +634,52 @@ func isOpenSSHVersion8Dot1OrGreater(opensshVersion string) (bool, error) {
 	}
 
 	return false, nil
+}
+
+func executeVerify(
+	ctx context.Context,
+	v *commands.VerifyCmd,
+	providerPolicy *policy.ProviderPolicy,
+	cacheModeArg string,
+	userArg string,
+	typArg string,
+	certB64Arg string,
+	extraArgs []string,
+) (string, error) {
+	serverConfig, err := v.ReadFromServerConfig()
+	if err != nil {
+		log.Println("Failed to load server configuration:", err)
+		return "", err
+	}
+
+	cacheSettings, err := serverConfig.Cache.WithMode(cacheModeArg)
+	if err != nil {
+		log.Println(err)
+		return "", err
+	}
+	cacheCfg, cacheErr := cacheSettings.DiscoveryCacheConfig(v.Fs)
+	switch {
+	case cacheErr != nil:
+		// Caching is an availability optimization. A broken cache must
+		// not prevent authentication with freshly discovered keys.
+		log.Printf("Persistent JWKS cache disabled (--cache=%s): %v\n", cacheModeArg, cacheErr)
+	case cacheCfg.Cache == nil:
+		log.Printf("Persistent JWKS cache off (--cache=%s)\n", cacheModeArg)
+	default:
+		log.Printf("Persistent JWKS cache on (--cache=%s): %s, max_age %s, fallback_max_age %s\n",
+			cacheModeArg, cacheSettings.BaseDir, cacheCfg.StandardMaxAge, cacheCfg.FallbackMaxAge)
+	}
+	pktVerifier, err := providerPolicy.CreateVerifier(cacheCfg)
+	if err != nil {
+		log.Println("Failed to create pk token verifier (likely bad provider configuration):", err)
+		return "", err
+	}
+	v.PktVerifier = *pktVerifier
+
+	authKey, err := v.AuthorizedKeysCommand(ctx, userArg, typArg, certB64Arg, extraArgs)
+	if err != nil {
+		log.Println("failed to verify:", err)
+		return "", err
+	}
+	return authKey, nil
 }
