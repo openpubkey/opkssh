@@ -35,7 +35,7 @@ import (
 // An empty allowedGroups skips the group check.
 func loadServerConfig(afs afero.Fs, permChecker files.PermsChecker, path string, allowedGroups []string) (*config.ServerConfig, error) {
 	configBytes, err := afero.ReadFile(afs, path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && configPathAbsent(afs, path) {
 		return &config.ServerConfig{}, nil
 	}
 	if err != nil {
@@ -54,6 +54,17 @@ func loadServerConfig(afs afero.Fs, permChecker files.PermsChecker, path string,
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
 	return serverConfig, nil
+}
+
+// configPathAbsent reports whether path does not exist without following a
+// final symlink, so a dangling config.yml symlink is not treated as absent.
+func configPathAbsent(afs afero.Fs, path string) bool {
+	if lstater, ok := afs.(afero.Lstater); ok {
+		_, _, err := lstater.LstatIfPossible(path)
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	_, err := afs.Stat(path)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // checkConfigGroup accepts the file if its group matches any allowed group.

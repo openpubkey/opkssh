@@ -57,8 +57,8 @@ type VerifyCmd struct {
 	CheckPolicy PolicyEnforcerFunc
 	// ConfigPathArg is the path to the server config file
 	ConfigPathArg string
-	// filePermChecker is used to check the file permissions of the config file
-	filePermChecker files.PermsChecker
+	// FilePermChecker is used to check the file permissions of the config file
+	FilePermChecker files.PermsChecker
 	// configGroups are the groups allowed to own the config file. Nil means
 	// defaultConfigGroups().
 	configGroups []string
@@ -77,7 +77,7 @@ func NewVerifyCmd(checkPolicy PolicyEnforcerFunc, configPathArg string) *VerifyC
 		CheckPolicy:   checkPolicy,
 		ConfigPathArg: configPathArg,
 		HttpClient:    policy.NewProviderHTTPClient(),
-		filePermChecker: files.PermsChecker{
+		FilePermChecker: files.PermsChecker{
 			Fs:        fs,
 			CmdRunner: files.ExecCmd,
 		},
@@ -165,10 +165,10 @@ func (v *VerifyCmd) ReadFromServerConfig() (*config.ServerConfig, error) {
 	if groups == nil {
 		groups = defaultConfigGroups()
 	}
-	if exists, err := afero.Exists(v.Fs, v.ConfigPathArg); err == nil && !exists {
+	if configPathAbsent(v.Fs, v.ConfigPathArg) {
 		log.Printf("No server config file at %s: running without deny lists, env_vars or a JWKS cache\n", v.ConfigPathArg)
 	}
-	serverConfig, err := loadServerConfig(v.Fs, v.filePermChecker, v.ConfigPathArg, groups)
+	serverConfig, err := loadServerConfig(v.Fs, v.FilePermChecker, v.ConfigPathArg, groups)
 	if err != nil {
 		return nil, err
 	}

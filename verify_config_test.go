@@ -41,7 +41,9 @@ import (
 	"github.com/openpubkey/opkssh/commands"
 	"github.com/openpubkey/opkssh/commands/config"
 	"github.com/openpubkey/opkssh/policy"
+	"github.com/openpubkey/opkssh/policy/files"
 	"github.com/openpubkey/opkssh/sshcert"
+	"github.com/spf13/afero"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 )
@@ -138,35 +140,70 @@ func TestExecuteVerify_ServerConfigFailClosed(t *testing.T) {
 		require.Contains(t, authKey, `cert-authority,principals="user"`)
 	})
 
+	t.Run("DanglingSymlinkConfigFailsClosed", func(t *testing.T) {
+		dir := t.TempDir()
+		linkCfg := filepath.Join(dir, "config.yml")
+		if err := os.Symlink(filepath.Join(dir, "missing-target.yml"), linkCfg); err != nil {
+			t.Skipf("cannot create symlinks here: %v", err)
+		}
+
+		policyCalled := false
+		v := commands.NewVerifyCmd(func(string, *pktoken.PKToken, string, string, string, policy.DenyList, []string) error {
+			policyCalled = true
+			return nil
+		}, linkCfg)
+
+		authKey, err := executeVerify(context.Background(), v, pp, config.CacheModeOff, "user", keyType, certB64, nil)
+		require.ErrorContains(t, err, "failed to read config file")
+		require.Empty(t, authKey)
+		require.False(t, policyCalled, "CheckPolicy must not run when server config is a dangling symlink")
+	})
+
 	t.Run("MalformedConfigFailsClosed", func(t *testing.T) {
-		badCfg := filepath.Join(t.TempDir(), "config.yml")
-		require.NoError(t, os.WriteFile(badCfg, []byte("deny_emails: bob@evil.example\n"), 0o640))
+		mockFs := afero.NewMemMapFs()
+		badCfg := filepath.Join("/etc/opk", "config.yml")
+		require.NoError(t, afero.WriteFile(mockFs, badCfg, []byte("deny_emails: bob@evil.example\n"), 0o640))
 
 		policyCalled := false
 		v := commands.NewVerifyCmd(func(string, *pktoken.PKToken, string, string, string, policy.DenyList, []string) error {
 			policyCalled = true
 			return nil
 		}, badCfg)
+		v.Fs = mockFs
+		v.FilePermChecker = files.PermsChecker{
+			Fs: mockFs,
+			CmdRunner: func(string, ...string) ([]byte, error) {
+				return []byte("root opksshuser"), nil
+			},
+		}
 
 		authKey, err := executeVerify(context.Background(), v, pp, config.CacheModeOff, "user", keyType, certB64, nil)
-		require.Error(t, err)
+		require.ErrorContains(t, err, "failed to parse config file")
 		require.Empty(t, authKey)
 		require.False(t, policyCalled, "CheckPolicy must not run when server config fails to load")
 	})
 
 	if runtime.GOOS != "windows" {
 		t.Run("InvalidModeConfigFailsClosed", func(t *testing.T) {
-			badPermCfg := filepath.Join(t.TempDir(), "config.yml")
-			require.NoError(t, os.WriteFile(badPermCfg, []byte("deny_emails:\n  - bob@evil.example\n"), 0o644))
+			mockFs := afero.NewMemMapFs()
+			badPermCfg := filepath.Join("/etc/opk", "config.yml")
+			require.NoError(t, afero.WriteFile(mockFs, badPermCfg, []byte("deny_emails:\n  - bob@evil.example\n"), 0o644))
 
 			policyCalled := false
 			v := commands.NewVerifyCmd(func(string, *pktoken.PKToken, string, string, string, policy.DenyList, []string) error {
 				policyCalled = true
 				return nil
 			}, badPermCfg)
+			v.Fs = mockFs
+			v.FilePermChecker = files.PermsChecker{
+				Fs: mockFs,
+				CmdRunner: func(string, ...string) ([]byte, error) {
+					return []byte("root opksshuser"), nil
+				},
+			}
 
 			authKey, err := executeVerify(context.Background(), v, pp, config.CacheModeOff, "user", keyType, certB64, nil)
-			require.Error(t, err)
+			require.ErrorContains(t, err, "expected one of the following permissions [640], got (644)")
 			require.Empty(t, authKey)
 			require.False(t, policyCalled, "CheckPolicy must not run when server config fails permission checks")
 		})

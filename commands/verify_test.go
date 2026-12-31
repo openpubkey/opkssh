@@ -454,7 +454,7 @@ env_vars:
 			ver := VerifyCmd{
 				Fs:            mockFs,
 				ConfigPathArg: filepath.Join(tempDir, "server_config.yml"),
-				filePermChecker: files.PermsChecker{
+				FilePermChecker: files.PermsChecker{
 					Fs: mockFs,
 					CmdRunner: func(name string, arg ...string) ([]byte, error) {
 						return []byte(tt.owner + " " + tt.group), nil
