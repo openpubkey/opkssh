@@ -37,6 +37,8 @@ import (
 	"github.com/openpubkey/openpubkey/jose"
 	"github.com/openpubkey/openpubkey/pktoken"
 	"github.com/openpubkey/openpubkey/pktoken/clientinstance"
+	"github.com/openpubkey/openpubkey/providers"
+	"github.com/openpubkey/openpubkey/verifier"
 	"github.com/openpubkey/opkssh/policy"
 	"github.com/openpubkey/opkssh/policy/plugins"
 	"github.com/openpubkey/opkssh/sshcert"
@@ -387,5 +389,51 @@ func TestAuthorizedKeysCommand_OIDCRefreshedUsesFreshClaims(t *testing.T) {
 		authLine, err := v.AuthorizedKeysCommand(context.Background(), "root", keyType, certB64, nil)
 		require.Error(t, err, "forged FreshIDToken under 24h policy must never authorize prod-admins, got %q", authLine)
 		require.Empty(t, authLine)
+	})
+
+	t.Run("UnwrappedVerifierRejectsPresentFreshToken", func(t *testing.T) {
+		opts := providers.GetDefaultGoogleOpOptions()
+		opts.Issuer = idp.srv.URL
+		opts.ClientID = clientID
+		opts.HttpClient = policy.NewProviderHTTPClient()
+		unwrappedVerifier, err := verifier.New(
+			providers.NewGoogleOpWithOptions(opts),
+			verifier.WithExpirationPolicy(verifier.ExpirationPolicies.NEVER_EXPIRE),
+		)
+		require.NoError(t, err)
+
+		pkt, key := idp.mintPKToken(t, map[string]any{
+			"aud":    clientID,
+			"sub":    "alice-sub",
+			"email":  "alice@example.com",
+			"groups": []string{"interns"},
+			"iat":    now.Add(-time.Minute).Unix(),
+			"exp":    now.Add(time.Hour).Unix(),
+		})
+		rogue := newRefreshedTestIdP(t)
+		pkt.FreshIDToken = rogue.signIDToken(t, map[string]any{
+			"iss":    idp.srv.URL,
+			"aud":    clientID,
+			"sub":    "alice-sub",
+			"email":  "alice@example.com",
+			"groups": []string{"prod-admins"},
+			"iat":    now.Unix(),
+			"exp":    now.Add(2 * time.Hour).Unix(),
+		})
+
+		policyCalled := false
+		v := &VerifyCmd{
+			PktVerifier: *unwrappedVerifier,
+			CheckPolicy: func(string, *pktoken.PKToken, string, string, string, policy.DenyList, []string) error {
+				policyCalled = true
+				return nil
+			},
+		}
+
+		keyType, certB64 := makeRefreshedSSHArgs(t, pkt, key, []string{"root"})
+		authLine, err := v.AuthorizedKeysCommand(context.Background(), "root", keyType, certB64, nil)
+		require.ErrorContains(t, err, "without verification tracking")
+		require.Empty(t, authLine)
+		require.False(t, policyCalled, "CheckPolicy must not run when FreshIDToken cannot be confirmed verified")
 	})
 }
