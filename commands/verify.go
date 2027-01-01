@@ -118,9 +118,19 @@ func (v *VerifyCmd) AuthorizedKeysCommand(ctx context.Context, userArg string, t
 		return "", err
 	}
 
-	if pkt, err := cert.VerifySshPktCert(ctx, v.PktVerifier); err != nil { // Verify the PKT contained in the cert
+	verifyCtx, freshStatus := policy.WithFreshIDTokenTracking(ctx)
+	if pkt, err := cert.VerifySshPktCert(verifyCtx, v.PktVerifier); err != nil { // Verify the PKT contained in the cert
 		return "", err
 	} else {
+		if tracked, freshVerified := freshStatus(); !freshVerified {
+			if !tracked && len(pkt.FreshIDToken) > 0 {
+				return "", fmt.Errorf("cannot accept refreshed ID token without verification tracking")
+			}
+			// Under non-oidc_refreshed expiration policies, VerifyPKToken does
+			// not verify pkt.FreshIDToken. Clear any unverified refreshed token
+			// before policy enforcement and plugin env population.
+			pkt.FreshIDToken = nil
+		}
 		userInfo := ""
 		if accessToken := cert.GetAccessToken(); accessToken != "" {
 			if userInfoRet, err := v.UserInfoLookup(ctx, pkt, accessToken); err == nil {

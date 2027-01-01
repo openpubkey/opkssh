@@ -127,12 +127,69 @@ func providerVerifierFromRow(row ProvidersRow, cacheCfg discover.DiscoveryCacheC
 	return providers.NewGoogleOpWithOptions(opts)
 }
 
+type freshIDTokenStatus struct {
+	tracked  bool
+	verified bool
+}
+
+type freshIDTokenStatusKey struct{}
+
+// WithFreshIDTokenTracking attaches per-verification state to ctx so verifiers
+// built by ProviderPolicy.CreateVerifier record whether pkt.FreshIDToken was
+// cryptographically verified (which occurs only under oidc_refreshed).
+func WithFreshIDTokenTracking(ctx context.Context) (context.Context, func() (tracked bool, verified bool)) {
+	st := &freshIDTokenStatus{}
+	return context.WithValue(ctx, freshIDTokenStatusKey{}, st), func() (bool, bool) {
+		return st.tracked, st.verified
+	}
+}
+
+type trackingProviderVerifier struct {
+	verifier.ProviderVerifier
+}
+
+func (t trackingProviderVerifier) VerifyIDToken(ctx context.Context, idt []byte, cic *clientinstance.Claims) error {
+	if err := t.ProviderVerifier.VerifyIDToken(ctx, idt, cic); err != nil {
+		return err
+	}
+	if st, ok := ctx.Value(freshIDTokenStatusKey{}).(*freshIDTokenStatus); ok {
+		st.tracked = true
+	}
+	return nil
+}
+
+type trackingRefreshableVerifier struct {
+	trackingProviderVerifier
+	refreshable verifier.RefreshableProviderVerifier
+}
+
+func (t trackingRefreshableVerifier) VerifyRefreshedIDToken(ctx context.Context, origIdt []byte, reIdt []byte) error {
+	if err := t.refreshable.VerifyRefreshedIDToken(ctx, origIdt, reIdt); err != nil {
+		return err
+	}
+	if st, ok := ctx.Value(freshIDTokenStatusKey{}).(*freshIDTokenStatus); ok {
+		st.verified = true
+	}
+	return nil
+}
+
+func wrapProviderVerifier(provider verifier.ProviderVerifier) verifier.ProviderVerifier {
+	base := trackingProviderVerifier{ProviderVerifier: provider}
+	if refreshable, ok := provider.(verifier.RefreshableProviderVerifier); ok {
+		return trackingRefreshableVerifier{
+			trackingProviderVerifier: base,
+			refreshable:              refreshable,
+		}
+	}
+	return base
+}
+
 func (p *ProviderPolicy) CreateVerifier(cacheCfg discover.DiscoveryCacheConfig) (*verifier.Verifier, error) {
 	pvs := []verifier.ProviderVerifier{}
 	var expirationPolicy verifier.ExpirationPolicy
 	var err error
 	for _, row := range p.rows {
-		provider := providerVerifierFromRow(row, cacheCfg)
+		provider := wrapProviderVerifier(providerVerifierFromRow(row, cacheCfg))
 
 		expirationPolicy, err = row.GetExpirationPolicy()
 		if err != nil {

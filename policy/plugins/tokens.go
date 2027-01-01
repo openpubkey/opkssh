@@ -23,8 +23,31 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/openpubkey/openpubkey/oidc"
 	"github.com/openpubkey/openpubkey/pktoken"
 )
+
+// EffectiveIDToken returns the decoded JSON payload and compact JWT bytes that
+// carry the current identity claims for pkt. When a verified refreshed ID token
+// is present on pkt (under the oidc_refreshed policy), its payload and compact
+// JWT supersede the original (potentially expired) ID token.
+func EffectiveIDToken(pkt *pktoken.PKToken) ([]byte, []byte, error) {
+	if len(pkt.FreshIDToken) == 0 {
+		return pkt.Payload, pkt.OpToken, nil
+	}
+	_, payloadB64, _, err := oidc.SplitCompact(pkt.FreshIDToken)
+	if err != nil {
+		return nil, nil, fmt.Errorf("error parsing refreshed ID token: %w", err)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(string(payloadB64))
+	if err != nil {
+		payload, err = base64.URLEncoding.DecodeString(string(payloadB64))
+		if err != nil {
+			return nil, nil, fmt.Errorf("error decoding refreshed ID token payload: %w", err)
+		}
+	}
+	return payload, pkt.FreshIDToken, nil
+}
 
 func PopulatePluginEnvVars(pkt *pktoken.PKToken, userInfoJson string, principal string, sshCert string, keyType string, extraArgs []string) (map[string]string, error) {
 	pktCom, err := pkt.Compact()
@@ -55,8 +78,13 @@ func PopulatePluginEnvVars(pkt *pktoken.PKToken, userInfoJson string, principal 
 		Jti           string        `json:"jti"`
 		Groups        *[]string     `json:"groups"`
 	}
+	effectivePayload, effectiveIDT, err := EffectiveIDToken(pkt)
+	if err != nil {
+		return nil, err
+	}
+
 	var claims Claims
-	if err := json.Unmarshal(pkt.Payload, &claims); err != nil {
+	if err := json.Unmarshal(effectivePayload, &claims); err != nil {
 		return nil, fmt.Errorf("error unmarshalling pk token payload: %w", err)
 	}
 
@@ -112,11 +140,11 @@ func PopulatePluginEnvVars(pkt *pktoken.PKToken, userInfoJson string, principal 
 		"OPKSSH_PLUGIN_JTI":            claims.Jti,
 		"OPKSSH_PLUGIN_GROUPS":         groupsStr,
 
-		"OPKSSH_PLUGIN_PAYLOAD":  string(b64(string(pkt.Payload))), // base64-encoded ID Token payload
-		"OPKSSH_PLUGIN_UPK":      string(upkB64),                   // base64-encoded JWK of the user's public key
-		"OPKSSH_PLUGIN_PKT":      string(pktCom),                   // compact-encoded PK Token
-		"OPKSSH_PLUGIN_IDT":      string(pkt.OpToken),              // base64-encoded ID Token
-		"OPKSSH_PLUGIN_USERINFO": userInfoJson,                     // what the userinfo endpoint returned if an access token was supplied (by default this the empty string)
+		"OPKSSH_PLUGIN_PAYLOAD":  string(b64(string(effectivePayload))), // base64-encoded ID Token payload
+		"OPKSSH_PLUGIN_UPK":      string(upkB64),                        // base64-encoded JWK of the user's public key
+		"OPKSSH_PLUGIN_PKT":      string(pktCom),                        // compact-encoded PK Token
+		"OPKSSH_PLUGIN_IDT":      string(effectiveIDT),                  // compact-encoded ID Token
+		"OPKSSH_PLUGIN_USERINFO": userInfoJson,                          // what the userinfo endpoint returned if an access token was supplied (by default this the empty string)
 
 		"OPKSSH_PLUGIN_EXTRA_ARGS": extraArgsStr,
 	}
