@@ -17,6 +17,7 @@
 package sshcert
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -24,10 +25,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/openpubkey/openpubkey/client"
+	"github.com/openpubkey/openpubkey/jose"
 	"github.com/openpubkey/openpubkey/pktoken"
 	"github.com/openpubkey/openpubkey/providers"
+	"github.com/openpubkey/openpubkey/util"
 	"github.com/openpubkey/openpubkey/verifier"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
@@ -205,17 +207,78 @@ func TestSshCertCreation(t *testing.T) {
 			pktExt, err := pktoken.NewFromCompact([]byte(pktCom))
 			require.NoError(t, err)
 
-			cic, err := pktExt.GetCicValues()
+			pktKey, err := sshPubkeyFromPKT(pktExt)
 			require.NoError(t, err)
-			upk, err := jwk.PublicKeyOf(cic.PublicKey())
-			require.NoError(t, err)
-
-			cryptoCertKey := (sshCert.Key.(ssh.CryptoPublicKey)).CryptoPublicKey()
-			jwkCertKey, err := jwk.PublicKeyOf(cryptoCertKey)
-			require.NoError(t, err)
-			if !jwk.Equal(upk, jwkCertKey) {
-				t.Error(fmt.Errorf("expected upk to be equal to the value in sshCert.Key"))
-			}
+			require.Equal(t, pktKey.Marshal(), sshCert.Key.Marshal(), "expected upk to be equal to the value in sshCert.Key")
 		})
+	}
+}
+
+func TestVerifySshPktCert(t *testing.T) {
+	t.Parallel()
+
+	op, _, idtTemplate, err := providers.NewMockProvider(providers.DefaultMockProviderOpts())
+	require.NoError(t, err)
+	idtTemplate.ExtraClaims = map[string]any{"email": "arthur.aardvark@example.com"}
+	pktVerifier, err := verifier.New(op)
+	require.NoError(t, err)
+
+	for _, alg := range []jose.KeyAlgorithm{jose.ES256, jose.EdDSA} {
+		signer, err := util.GenKeyPair(alg)
+		require.NoError(t, err)
+		opkClient, err := client.New(op, client.WithSigner(signer, alg))
+		require.NoError(t, err)
+		pkt, err := opkClient.Auth(context.Background())
+		require.NoError(t, err)
+		pktCom, err := pkt.Compact()
+		require.NoError(t, err)
+		certKey, err := ssh.NewPublicKey(signer.Public())
+		require.NoError(t, err)
+
+		anotherSigner, err := util.GenKeyPair(alg)
+		require.NoError(t, err)
+		anotherKey, err := ssh.NewPublicKey(anotherSigner.Public())
+		require.NoError(t, err)
+		rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		require.NoError(t, err)
+		sshRsaKey, err := ssh.NewPublicKey(&rsaKey.PublicKey)
+		require.NoError(t, err)
+
+		// The signature is the last segment of a compact PK Token
+		badClientSig := string(pktCom[:bytes.LastIndexByte(pktCom, ':')+1]) + "AAAA"
+
+		tests := []struct {
+			name       string
+			key        ssh.PublicKey
+			extensions map[string]string
+			expError   string
+		}{
+			{name: "valid", key: certKey, extensions: map[string]string{"openpubkey-pkt": string(pktCom)}},
+			{name: "another key in the certificate", key: anotherKey, extensions: map[string]string{"openpubkey-pkt": string(pktCom)},
+				expError: "does not match public key in certificate"},
+			{name: "another type of key in the certificate", key: sshRsaKey, extensions: map[string]string{"openpubkey-pkt": string(pktCom)},
+				expError: "does not match public key in certificate"},
+			{name: "no PK Token", key: certKey, expError: "missing required openpubkey-pkt extension"},
+			{name: "malformed PK Token", key: certKey, extensions: map[string]string{"openpubkey-pkt": "not a PK Token"},
+				expError: "invalid number of segments"},
+			{name: "bad client signature", key: certKey, extensions: map[string]string{"openpubkey-pkt": badClientSig},
+				expError: "error verifying client signature"},
+		}
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s, %s", tt.name, alg), func(t *testing.T) {
+				cert := &SshCertSmuggler{SshCert: &ssh.Certificate{
+					Key:         tt.key,
+					Permissions: ssh.Permissions{Extensions: tt.extensions},
+				}}
+				verified, err := cert.VerifySshPktCert(context.Background(), *pktVerifier)
+				if tt.expError != "" {
+					require.ErrorContains(t, err, tt.expError)
+					require.Nil(t, verified)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, pkt.CicToken, verified.CicToken)
+				}
+			})
+		}
 	}
 }
