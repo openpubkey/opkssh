@@ -17,13 +17,13 @@
 package sshcert
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"time"
 
-	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/openpubkey/openpubkey/pktoken"
 	"github.com/openpubkey/openpubkey/verifier"
 	"golang.org/x/crypto/ssh"
@@ -144,26 +144,14 @@ func (s *SshCertSmuggler) VerifySshPktCert(ctx context.Context, pktVerifier veri
 		return nil, err
 	}
 
-	cic, err := pkt.GetCicValues()
+	pktKey, err := sshPubkeyFromPKT(pkt)
 	if err != nil {
 		return nil, err
 	}
-	upk, err := jwk.Import(cic.PublicKey())
-	if err != nil {
-		return nil, err
-	}
-
-	cryptoCertKey := (s.SshCert.Key.(ssh.CryptoPublicKey)).CryptoPublicKey()
-	jwkCertKey, err := jwk.Import(cryptoCertKey)
-	if err != nil {
-		return nil, err
-	}
-
-	if jwk.Equal(jwkCertKey, upk) {
-		return pkt, nil
-	} else {
+	if !bytes.Equal(pktKey.Marshal(), s.SshCert.Key.Marshal()) {
 		return nil, fmt.Errorf("public key 'upk' in PK Token does not match public key in certificate")
 	}
+	return pkt, nil
 }
 
 func sshPubkeyFromPKT(pkt *pktoken.PKToken) (ssh.PublicKey, error) {
